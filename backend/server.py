@@ -4523,7 +4523,30 @@ def _player_serial_counts(event_id: str) -> dict[str, int]:
         }
     except Exception as e:
         logger.warning("player serial counts failed (firestore): %s", e)
-        return {"total": 0, "completed": 0}
+        # Fallback: the (event_id, status) composite query above needs a
+        # Firestore composite index; when it is missing the count fails
+        # and the badge hides. A single-field query needs no composite
+        # index, so count sold/unsold in Python instead. Slower (reads
+        # every player doc) but keeps the serial working until the index
+        # exists, after which the count path above succeeds and this
+        # fallback never runs.
+        try:
+            total = 0
+            completed = 0
+            for doc in (
+                db.collection("players")
+                .where("event_id", "==", event_id)
+                .stream()
+            ):
+                total += 1
+                if (doc.to_dict() or {}).get("status") in ("sold", "unsold"):
+                    completed += 1
+            return {"total": total, "completed": completed}
+        except Exception as e2:
+            logger.warning(
+                "player serial counts fallback failed (firestore): %s", e2
+            )
+            return {"total": 0, "completed": 0}
 
 
 def _serial_for_player(counts: dict[str, int], player: Optional[dict]) -> Optional[int]:
@@ -4581,6 +4604,14 @@ async def get_auction_state(event_id: str):
             )
         
         state = state_doc.to_dict()
+        # Docs written before id/event_id were stored (or by a path that
+        # omits them) fail AuctionState validation with a 400, so the
+        # organizer board loads nothing at all. The Postgres path above
+        # already fills these in — mirror it here.
+        if 'id' not in state:
+            state['id'] = auction_state_id
+        if 'event_id' not in state:
+            state['event_id'] = event_id
         counts = _player_serial_counts(event_id)
         state["total_players"] = counts["total"] or None
         player = None
