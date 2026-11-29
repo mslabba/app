@@ -4499,6 +4499,13 @@ def _player_serial_counts(event_id: str) -> dict[str, int]:
     serial number (issue #83). The player on the block is serial
     completed + 1; a just-sold/unsold player is serial completed.
     Returns zeros when the counts cannot be read; callers hide the badge.
+
+    Firestore player docs carry category_id, not event_id (the Player
+    model has no event_id field), so the event_id query below matches
+    nothing for them. Mirror pg_repo.get_player_counts: when the
+    event_id count is zero, count via the event's categories instead.
+    All fallback queries are single-field, so no composite index is
+    needed.
     """
     if _USE_POSTGRES and _pg:
         try:
@@ -4517,36 +4524,43 @@ def _player_serial_counts(event_id: str) -> dict[str, int]:
             .count()
             .get()
         )
-        return {
+        counts = {
             "total": int(total[0].value) if total else 0,
             "completed": int(completed[0].value) if completed else 0,
         }
     except Exception as e:
         logger.warning("player serial counts failed (firestore): %s", e)
-        # Fallback: the (event_id, status) composite query above needs a
-        # Firestore composite index; when it is missing the count fails
-        # and the badge hides. A single-field query needs no composite
-        # index, so count sold/unsold in Python instead. Slower (reads
-        # every player doc) but keeps the serial working until the index
-        # exists, after which the count path above succeeds and this
-        # fallback never runs.
+        counts = {"total": 0, "completed": 0}
+    if counts["total"] == 0:
+        # Players are linked to the event only via their category
+        # (get_auction_players resolves the same way). Count them by
+        # category_id, counting sold/unsold in Python — single-field
+        # queries need no composite index.
         try:
-            total = 0
-            completed = 0
-            for doc in (
-                db.collection("players")
+            cat_ids = [
+                c.id
+                for c in db.collection("categories")
                 .where("event_id", "==", event_id)
                 .stream()
-            ):
-                total += 1
-                if (doc.to_dict() or {}).get("status") in ("sold", "unsold"):
-                    completed += 1
-            return {"total": total, "completed": completed}
+            ]
+            total = 0
+            completed = 0
+            for cid in cat_ids:
+                for doc in (
+                    db.collection("players")
+                    .where("category_id", "==", cid)
+                    .stream()
+                ):
+                    total += 1
+                    if (doc.to_dict() or {}).get("status") in ("sold", "unsold"):
+                        completed += 1
+            counts = {"total": total, "completed": completed}
         except Exception as e2:
             logger.warning(
-                "player serial counts fallback failed (firestore): %s", e2
+                "player serial counts category fallback failed (firestore): %s",
+                e2,
             )
-            return {"total": 0, "completed": 0}
+    return counts
 
 
 def _serial_for_player(counts: dict[str, int], player: Optional[dict]) -> Optional[int]:
