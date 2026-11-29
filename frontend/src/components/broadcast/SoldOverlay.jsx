@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { formatInr } from '@/lib/publicLiveApi';
+import { formatSerialLabel } from '@/utils/serialNumber';
 import { cn } from '@/lib/utils';
 import { X, Sparkles, Trophy } from 'lucide-react';
 
@@ -15,7 +16,6 @@ export default function SoldOverlay({
   price,
   photoUrl,
   playerNumber,
-  totalPlayers,
   className,
   onDismiss,
 }) {
@@ -244,13 +244,12 @@ export default function SoldOverlay({
           </p>
         )}
 
-        {playerNumber != null && (
+        {playerNumber != null && formatSerialLabel(playerNumber) && (
           <p
             className="sold-fade-up text-sm font-semibold tracking-wide text-white/60 sm:text-base"
             style={{ animationDelay: '0.28s' }}
           >
-            Player {playerNumber}
-            {totalPlayers != null ? ` of ${totalPlayers}` : ''}
+            {formatSerialLabel(playerNumber)}
           </p>
         )}
 

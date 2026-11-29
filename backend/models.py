@@ -164,6 +164,18 @@ class EventCreate(BaseModel):
     has_registration_limit: bool = False
     registration_limit: Optional[int] = None
     registration_form_config: Optional[RegistrationFormConfig] = None
+    # Stored player serial numbers (issue #91): first number assigned in
+    # this event. 1 by default; the organiser may start higher. None
+    # means "leave unchanged" on update (so a settings save that omits
+    # the field cannot clobber a configured start back to 1).
+    serial_starting_number: Optional[int] = None
+
+    @field_validator("serial_starting_number")
+    @classmethod
+    def _serial_start_at_least_one(cls, v: Optional[int]) -> Optional[int]:
+        if v is not None and v < 1:
+            raise ValueError("serial_starting_number must be at least 1")
+        return v
 
 class Event(BaseModel):
     id: str
@@ -183,6 +195,9 @@ class Event(BaseModel):
     has_registration_limit: bool = False
     registration_limit: Optional[int] = None
     registration_form_config: Optional[Dict[str, Any]] = None
+    # Stored player serial numbers (issue #91): first number assigned in
+    # this event (default 1). Old docs without the field read as 1.
+    serial_starting_number: int = 1
 
 # Category Models
 class CategoryCreate(BaseModel):
@@ -471,6 +486,10 @@ class Player(BaseModel):
     name: str
     category_id: str
     base_price: int
+    # Stored serial number (issue #91): unique per event, assigned at
+    # approval starting from the event's serial_starting_number.
+    # None for players created before the backfill ran.
+    serial_number: Optional[int] = None
     current_price: Optional[int] = None
     photo_url: Optional[str] = None
     age: Optional[int] = None
@@ -555,12 +574,10 @@ class AuctionState(BaseModel):
     # Ephemeral broadcast UI (stored in raw_firestore / firestore doc)
     last_result: Optional[Dict[str, Any]] = None
     spin: Optional[Dict[str, Any]] = None
-    # Display-board serial number (issue #83): the player on the block is
-    # serial completed + 1 (completed = sold + unsold in this event); a
-    # just-sold/unsold player is serial completed. total_players is all
-    # players in the event. None when the counts are unavailable.
+    # Display-board serial number (issue #91): the STORED serial_number
+    # of the player on the block (assigned at approval, unique per
+    # event). Replaces the computed Player N of M from issues #83/#87/#89.
     player_number: Optional[int] = None
-    total_players: Optional[int] = None
     # Admin countdown control: {running, remaining, duration, updated_at}
     timer: Optional[Dict[str, Any]] = None
 

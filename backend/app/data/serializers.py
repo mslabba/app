@@ -45,6 +45,11 @@ def event_to_dict(e) -> dict[str, Any]:
         "has_registration_limit": bool(e.has_registration_limit),
         "registration_limit": e.registration_limit,
         "registration_form_config": e.registration_form_config,
+        "serial_starting_number": (
+            e.serial_starting_number
+            if getattr(e, "serial_starting_number", None)
+            else 1
+        ),
     }
 
 
@@ -85,6 +90,7 @@ def player_to_dict(p) -> dict[str, Any]:
         "category_id": p.category_id,
         "name": p.name,
         "base_price": p.base_price,
+        "serial_number": getattr(p, "serial_number", None),
         "current_price": p.current_price,
         "photo_url": p.photo_url,
         "age": p.age,

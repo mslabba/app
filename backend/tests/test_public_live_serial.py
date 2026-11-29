@@ -1,9 +1,10 @@
 """
-Pure unit tests for the display-board serial number (issue #83).
+Pure unit tests for the stored display-board serial number (issue #91).
 
-Serial = players already sold/unsold in the event + 1 for the player on the
-block; a just-sold/unsold player is serial = completed. No database, no
-Firebase: imports only ``app.public_live`` (stdlib-only). Run:
+The board shows the player's STORED serial_number (assigned at
+approval, unique per event) — not the computed Player N of M from
+issue #83. No database, no Firebase: imports only ``app.public_live``
+(stdlib-only). Run:
 
   cd backend
   export PYTHONPATH=.
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.public_live import public_player_payload
 
 
-def _payload(*, player=None, auction=None, completed=None, total=None):
+def _payload(*, player=None, auction=None):
     return public_player_payload(
         event={"id": "ev1", "name": "Test Cup"},
         auction=auction or {"status": "in_progress", "current_bid": 5000},
@@ -28,22 +29,25 @@ def _payload(*, player=None, auction=None, completed=None, total=None):
         category=None,
         sold_team=None,
         sponsors=[],
-        completed_players=completed,
-        total_players=total,
     )
 
 
-def test_player_on_block_is_completed_plus_one():
+def test_player_on_block_shows_stored_serial():
     out = _payload(
-        player={"id": "p12", "name": "Arjun", "status": "current", "base_price": 1000},
-        completed=11,
-        total=48,
+        player={
+            "id": "p12",
+            "name": "Arjun",
+            "status": "current",
+            "base_price": 1000,
+            "serial_number": 27,
+        },
     )
-    assert out["player"]["player_number"] == 12
-    assert out["player"]["total_players"] == 48
+    assert out["player"]["serial_number"] == 27
+    assert "player_number" not in out["player"]
+    assert "total_players" not in out["player"]
 
 
-def test_sold_player_is_completed_count():
+def test_sold_player_shows_stored_serial():
     out = _payload(
         player={
             "id": "p12",
@@ -51,15 +55,13 @@ def test_sold_player_is_completed_count():
             "status": "sold",
             "base_price": 1000,
             "sold_price": 8000,
+            "serial_number": 27,
         },
-        completed=12,
-        total=48,
     )
-    assert out["player"]["player_number"] == 12
-    assert out["player"]["total_players"] == 48
+    assert out["player"]["serial_number"] == 27
 
 
-def test_just_sold_synthetic_player_from_last_result():
+def test_just_sold_synthetic_player_keeps_last_result_serial():
     out = _payload(
         player=None,
         auction={
@@ -70,30 +72,19 @@ def test_just_sold_synthetic_player_from_last_result():
                 "player_id": "p12",
                 "player_name": "Arjun",
                 "price": 8000,
+                "serial_number": 27,
                 "at": "2099-01-01T00:00:00Z",
             },
         },
-        completed=12,
-        total=48,
     )
-    assert out["player"]["player_number"] == 12
-    assert out["player"]["total_players"] == 48
+    assert out["player"]["serial_number"] == 27
     assert out["player"]["status"] == "sold"
 
 
-def test_no_counts_means_no_serial():
+def test_player_without_serial_has_no_serial():
     out = _payload(
         player={"id": "p12", "name": "Arjun", "status": "current", "base_price": 1000},
     )
+    assert out["player"]["serial_number"] is None
     assert "player_number" not in out["player"]
     assert "total_players" not in out["player"]
-
-
-def test_first_player_of_event():
-    out = _payload(
-        player={"id": "p1", "name": "Bala", "status": "current", "base_price": 500},
-        completed=0,
-        total=30,
-    )
-    assert out["player"]["player_number"] == 1
-    assert out["player"]["total_players"] == 30

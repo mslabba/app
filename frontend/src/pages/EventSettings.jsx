@@ -38,6 +38,7 @@ import {
   ExternalLink,
   TicketPercent,
   Upload,
+  Hash,
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
@@ -189,6 +190,8 @@ const emptyForm = () => ({
   },
   has_registration_limit: false,
   registration_limit: null,
+  // Stored player serials (issue #91): first number assigned on approval.
+  serial_starting_number: 1,
   registration_form_config: defaultRegistrationFormConfig(),
 });
 
@@ -265,6 +268,7 @@ const EventSettings = () => {
           },
           has_registration_limit: !!data.has_registration_limit,
           registration_limit: data.registration_limit ?? null,
+          serial_starting_number: data.serial_starting_number ?? 1,
           registration_form_config: resolveRegistrationFormConfig(data),
         });
       } catch (err) {
@@ -533,6 +537,15 @@ const EventSettings = () => {
       toast.error('Enter a valid maximum number of registrations');
       return;
     }
+    // Stored player serials (issue #91): first number assigned on approval.
+    if (
+      formData.serial_starting_number != null &&
+      (Number.isNaN(parseInt(formData.serial_starting_number, 10)) ||
+        parseInt(formData.serial_starting_number, 10) < 1)
+    ) {
+      toast.error('Enter a valid starting serial number (1 or higher)');
+      return;
+    }
     if (
       formData.payment_settings.collect_payment &&
       (!formData.payment_settings.registration_fee ||
@@ -612,6 +625,8 @@ const EventSettings = () => {
           registration_limit: formData.has_registration_limit
             ? parseInt(formData.registration_limit, 10)
             : null,
+          serial_starting_number:
+            parseInt(formData.serial_starting_number, 10) || 1,
           registration_form_config: formConfig,
         },
         { headers: { Authorization: `Bearer ${token}` } }
@@ -1702,6 +1717,44 @@ const EventSettings = () => {
                   />
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          {/* Player serial numbers */}
+          <Card className="glass border-white/15" data-testid="serial-number-settings">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-white">
+                <Hash className="h-5 w-5 text-red-300" />
+                Player serial numbers
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="serial-starting-number" className="text-white/80">
+                  Starting serial number
+                </Label>
+                <Input
+                  id="serial-starting-number"
+                  type="number"
+                  min={1}
+                  placeholder="1"
+                  value={formData.serial_starting_number ?? ''}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      serial_starting_number: e.target.value
+                        ? parseInt(e.target.value, 10)
+                        : 1,
+                    })
+                  }
+                  className="border-white/20 bg-white/5 text-white"
+                />
+                <p className="text-xs text-white/50">
+                  The first number given when a player is approved (default 1).
+                  Players are numbered in approval order — 001, 002, 003…
+                  Changing this only affects players approved afterwards.
+                </p>
+              </div>
             </CardContent>
           </Card>
 

@@ -6,6 +6,7 @@ import PlayerSpinner from '@/components/PlayerSpinner';
 import { formatInr, usePublicLiveBoard } from '@/lib/publicLiveApi';
 import { formatTimer, useAuctionCountdown } from '@/lib/auctionTimer';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialLabel } from '@/utils/serialNumber';
 import { cn } from '@/lib/utils';
 
 const stateLabel = {
@@ -158,8 +159,7 @@ export default function LivePlayerBoard() {
             teamName={player.sold_to_team_name || auction.current_team_name}
             price={player.sold_price ?? bid}
             photoUrl={photoSrc}
-            playerNumber={player.player_number}
-            totalPlayers={player.total_players}
+            playerNumber={player.serial_number}
           />
         )}
 
@@ -179,12 +179,12 @@ export default function LivePlayerBoard() {
             >
               {stateLabel[display] || status || 'Live'}
             </span>
-            {player?.player_number != null && player?.total_players != null && (
+            {player?.serial_number != null && (
               <span
                 className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-[10px] font-bold tracking-wide text-white ring-1 ring-white/20 sm:text-xs"
                 style={{ animationDelay: '0.06s' }}
               >
-                Player {player.player_number} of {player.total_players}
+                {formatSerialLabel(player.serial_number)}
               </span>
             )}
           </span>

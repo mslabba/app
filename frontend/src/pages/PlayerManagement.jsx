@@ -18,6 +18,7 @@ import { toast } from 'sonner';
 import ImageUpload from '@/components/ImageUpload';
 import DocumentUpload from '@/components/DocumentUpload';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialNumber } from '@/utils/serialNumber';
 import jsPDF from 'jspdf';
 import {
   buildAdminPlayerPayload,
@@ -428,9 +429,11 @@ const PlayerManagement = () => {
   const generatePlayerCardsPDF = async () => {
     try {
       const playersToExport = filteredPlayers.length > 0 ? filteredPlayers : players;
-      // Serial number = position in the event's full player list (issue #85).
-      // A filtered export must not renumber players.
-      const serialById = new Map(players.map((p, idx) => [p.id, idx + 1]));
+      // Serial badge = the player's STORED serial_number (issue #91).
+      // A filtered export must not renumber players. Players without a
+      // stored serial yet (backfill not run) fall back to their position
+      // in the event's full player list so the badge is never blank.
+      const fallbackById = new Map(players.map((p, idx) => [p.id, idx + 1]));
       toast.info(`Loading ${playersToExport.length} player images...`);
 
       const doc = new jsPDF('p', 'mm', 'a4');
@@ -638,8 +641,10 @@ const PlayerManagement = () => {
         doc.setLineWidth(0.4);
         doc.roundedRect(x, y, cardWidth, cardHeight, 2, 2);
 
-        // Serial badge, top-left (two digits, e.g. 08)
-        const serial = String(serialById.get(player.id) ?? i + 1).padStart(2, '0');
+        // Serial badge, top-left (three digits, e.g. 027 — issue #91)
+        const serial =
+          formatSerialNumber(player.serial_number) ??
+          String(fallbackById.get(player.id) ?? i + 1).padStart(3, '0');
         doc.setFillColor(251, 191, 36);
         doc.roundedRect(x + 2.5, y + 2.5, 11, 6.5, 1.5, 1.5, 'F');
         doc.setTextColor(13, 27, 62);
@@ -1069,6 +1074,11 @@ const PlayerManagement = () => {
                         </div>
                       </div>
                       <div className="space-y-1 text-sm text-white/80">
+                        {player.serial_number != null && (
+                          <div>
+                            Serial: <span className="font-mono font-bold text-amber-300">#{formatSerialNumber(player.serial_number)}</span>
+                          </div>
+                        )}
                         <div>Base Price: ₹{player.base_price?.toLocaleString()}</div>
                         {player.position && <div>Position: {player.position}</div>}
                         {player.age && <div>Age: {player.age}</div>}

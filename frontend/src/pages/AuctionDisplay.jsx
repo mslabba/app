@@ -7,6 +7,7 @@ import axios from 'axios';
 import { Badge } from '@/components/ui/badge';
 import { Trophy, Target } from 'lucide-react';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialLabel } from '@/utils/serialNumber';
 import { formatTimer, useBoardCountdown } from '@/lib/auctionTimer';
 import { describeExtraFields } from '@/lib/registrationFormConfig';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
@@ -88,7 +89,6 @@ const AuctionDisplay = () => {
               photoUrl: convertGoogleDriveUrl(lr.photo_url),
               key: lr.at,
               playerNumber: state.player_number ?? null,
-              totalPlayers: state.total_players ?? null,
             });
           }
         }
@@ -113,7 +113,6 @@ const AuctionDisplay = () => {
                 photoUrl: convertGoogleDriveUrl(p.photo_url),
                 key: String(Date.now()),
                 playerNumber: state.player_number ?? null,
-                totalPlayers: state.total_players ?? null,
               });
             }
           }
@@ -292,7 +291,6 @@ const AuctionDisplay = () => {
             price={soldFlash.price}
             photoUrl={soldFlash.photoUrl}
             playerNumber={soldFlash.playerNumber}
-            totalPlayers={soldFlash.totalPlayers}
           />
         )}
 
@@ -310,15 +308,14 @@ const AuctionDisplay = () => {
                       <Trophy className="mr-1.5 h-4 w-4 text-red-300" />
                       On the block
                     </span>
-                    {auctionState.player_number != null &&
-                      auctionState.total_players != null && (
-                        <span
-                          className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-xs font-bold tracking-wide text-white ring-1 ring-white/20"
-                          style={{ animationDelay: '0.06s' }}
-                        >
-                          Player {auctionState.player_number} of {auctionState.total_players}
-                        </span>
-                      )}
+                    {auctionState.player_number != null && (
+                      <span
+                        className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-xs font-bold tracking-wide text-white ring-1 ring-white/20"
+                        style={{ animationDelay: '0.06s' }}
+                      >
+                        {formatSerialLabel(auctionState.player_number)}
+                      </span>
+                    )}
                   </span>
                   {showPaused && (
                     <span className="animate-pulse rounded-xl bg-amber-500/90 px-3 py-1 text-sm font-black uppercase tracking-widest text-black sm:text-base">

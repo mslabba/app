@@ -1007,6 +1007,7 @@ async def create_auction(event_data: EventCreate, current_user: dict = Depends(r
             'payment_settings': event_data.payment_settings.model_dump() if event_data.payment_settings else {'collect_payment': False, 'registration_fee': None},
             'has_registration_limit': event_data.has_registration_limit,
             'registration_limit': event_data.registration_limit,
+            'serial_starting_number': event_data.serial_starting_number or 1,
             'registration_form_config': (
                 event_data.registration_form_config.model_dump()
                 if event_data.registration_form_config
@@ -1117,6 +1118,11 @@ async def update_auction(event_id: str, event_data: EventCreate, current_user: d
             'has_registration_limit': event_data.has_registration_limit,
             'registration_limit': event_data.registration_limit,
         }
+        # serial_starting_number is Optional on EventCreate: None means
+        # "leave unchanged", so a settings save that omits it cannot
+        # clobber a configured start back to 1 (issue #91).
+        if event_data.serial_starting_number is not None:
+            fields['serial_starting_number'] = event_data.serial_starting_number
         if event_data.registration_form_config is not None:
             fields['registration_form_config'] = event_data.registration_form_config.model_dump()
 
@@ -2187,14 +2193,13 @@ async def public_live_player_board(token: str):
         from app.public_live import public_player_payload
 
         event_id = _resolve_broadcast_event_id(token)
-        # Display-board serial number (issue #83)
-        serial_counts = _player_serial_counts(event_id)
 
         if _USE_POSTGRES and _pg:
             event = _pg.get_event(event_id)
             if not event:
                 raise HTTPException(status_code=404, detail="Event not found")
             auction = _pg.get_auction_state(event_id)
+            _enrich_last_result_serial(auction, _pg.get_player)
             player = None
             category = None
             sold_team = None
@@ -2213,8 +2218,6 @@ async def public_live_player_board(token: str):
                 category=category,
                 sold_team=sold_team,
                 sponsors=sponsors,
-                completed_players=serial_counts["completed"],
-                total_players=serial_counts["total"],
             )
 
         if not db:
@@ -2230,6 +2233,12 @@ async def public_live_player_board(token: str):
         auction = state_doc.to_dict() if state_doc.exists else None
         if auction:
             auction['id'] = state_id
+
+        def _firestore_player(player_id: str):
+            pdoc = db.collection('players').document(player_id).get()
+            return {**pdoc.to_dict(), 'id': pdoc.id} if pdoc.exists else None
+
+        _enrich_last_result_serial(auction, _firestore_player)
 
         player = None
         category = None
@@ -2255,8 +2264,6 @@ async def public_live_player_board(token: str):
             category=category,
             sold_team=sold_team,
             sponsors=sponsors,
-            completed_players=serial_counts["completed"],
-            total_players=serial_counts["total"],
         )
     except HTTPException:
         raise
@@ -3434,6 +3441,58 @@ async def migrate_registration_photos(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _event_serial_start(event: Optional[dict]) -> int:
+    """First serial number for an event (issue #91); 1 when unset."""
+    start = (event or {}).get("serial_starting_number")
+    try:
+        return int(start) if start else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _firestore_event_players(event_id: str) -> list[dict]:
+    """Players of an event in Firestore: docs carrying event_id plus
+    docs linked only via the event's categories (older approvals store
+    category_id only). Deduped by id. Single-field queries only, so no
+    composite index is needed."""
+    by_id: dict[str, dict] = {}
+    for doc in (
+        db.collection("players").where("event_id", "==", event_id).stream()
+    ):
+        by_id[doc.id] = {**(doc.to_dict() or {}), "id": doc.id}
+    cat_ids = [
+        c.id
+        for c in db.collection("categories")
+        .where("event_id", "==", event_id)
+        .stream()
+    ]
+    for cid in cat_ids:
+        for doc in (
+            db.collection("players").where("category_id", "==", cid).stream()
+        ):
+            by_id.setdefault(doc.id, {**(doc.to_dict() or {}), "id": doc.id})
+    return list(by_id.values())
+
+
+def _next_serial_number_firestore(event_id: str) -> int:
+    """Next stored serial for the event (issue #91): one past the
+    highest already assigned, never below the event's starting number."""
+    event: Optional[dict] = None
+    try:
+        event_doc = db.collection("events").document(event_id).get()
+        if event_doc.exists:
+            event = event_doc.to_dict() or {}
+    except Exception as e:
+        logger.warning("serial start lookup failed (firestore): %s", e)
+    start = _event_serial_start(event)
+    serials = [
+        p.get("serial_number")
+        for p in _firestore_event_players(event_id)
+        if isinstance(p.get("serial_number"), int)
+    ]
+    return max(start, max(serials) + 1) if serials else start
+
+
 @api_router.post("/registrations/{registration_id}/approve")
 async def approve_player_registration(registration_id: str, approval_data: ApprovalRequest, current_user: dict = Depends(require_event_organizer)):
     """Approve a player registration and convert to actual player - only event owner can approve"""
@@ -3458,6 +3517,7 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
             return {
                 "message": "Player registration approved successfully",
                 "player_id": result["player_id"],
+                "serial_number": result.get("serial_number"),
             }
 
         if not db:
@@ -3477,16 +3537,23 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
                 detail="You can only approve registrations for events you created"
             )
         
-        # Create actual player
+        # Create actual player. Stored serial (issue #91): the next
+        # number for the event, starting from its serial_starting_number.
+        # The player doc also carries event_id (bulk upload already does);
+        # older approval docs stored category_id only.
+        event_id = reg_data['event_id']
+        serial_number = _next_serial_number_firestore(event_id)
         player_id = str(uuid.uuid4())
         extra = dict(reg_data.get('extra_fields') or {})
         if reg_data.get('email') and 'email' not in extra:
             extra['email'] = reg_data.get('email')
         player_doc = {
             'id': player_id,
+            'event_id': event_id,
             'name': reg_data['name'],
             'category_id': approval_data.category_id,
             'base_price': approval_data.base_price,
+            'serial_number': serial_number,
             'age': reg_data.get('age'),
             'position': reg_data.get('position'),
             'specialty': reg_data.get('specialty'),
@@ -3514,7 +3581,11 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
             'player_id': player_id
         })
         
-        return {"message": "Player registration approved successfully", "player_id": player_id}
+        return {
+            "message": "Player registration approved successfully",
+            "player_id": player_id,
+            "serial_number": serial_number,
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -3566,6 +3637,105 @@ async def reject_player_registration(registration_id: str, current_user: dict = 
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+def _backfill_serial_numbers_firestore(event_id: str) -> dict[str, int]:
+    """Firestore half of the backfill (issue #91). See
+    backfill_serial_numbers for the contract: players that already have
+    a serial keep it; unnumbered players get the next numbers in
+    approval order. Idempotent."""
+    event_doc = db.collection("events").document(event_id).get()
+    if not event_doc.exists:
+        raise ValueError("Event not found")
+    start = _event_serial_start(event_doc.to_dict() or {})
+
+    players = _firestore_event_players(event_id)
+    numbered = [p for p in players if isinstance(p.get("serial_number"), int)]
+    unnumbered = [p for p in players if not isinstance(p.get("serial_number"), int)]
+    if not unnumbered:
+        return {
+            "assigned": 0,
+            "already_numbered": len(numbered),
+            "total_players": len(players),
+        }
+
+    # Approval order: the approved registration's approved_at.
+    # Single-field query (event_id) + Python filter, so no composite
+    # index is needed.
+    approved_at: dict[str, Optional[datetime]] = {}
+    for reg in (
+        db.collection("player_registrations")
+        .where("event_id", "==", event_id)
+        .stream()
+    ):
+        data = reg.to_dict() or {}
+        if data.get("status") == "approved" and data.get("player_id"):
+            raw = data.get("approved_at")
+            parsed: Optional[datetime] = None
+            if isinstance(raw, datetime):
+                parsed = raw
+            elif isinstance(raw, str) and raw.strip():
+                try:
+                    parsed = datetime.fromisoformat(
+                        raw.strip().replace("Z", "+00:00")
+                    )
+                except ValueError:
+                    parsed = None
+            if parsed is not None and parsed.tzinfo is None:
+                # Treat a naive timestamp as UTC so the sort below
+                # never compares naive with aware datetimes.
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            approved_at[data["player_id"]] = parsed
+
+    far_future = datetime.max.replace(tzinfo=timezone.utc)
+    unnumbered.sort(
+        key=lambda p: (approved_at.get(p["id"]) or far_future, p["id"])
+    )
+    top = max((p["serial_number"] for p in numbered), default=None)
+    nxt = max(start, top + 1) if top is not None else start
+    for p in unnumbered:
+        db.collection("players").document(p["id"]).update(
+            {"serial_number": nxt}
+        )
+        nxt += 1
+    return {
+        "assigned": len(unnumbered),
+        "already_numbered": len(numbered),
+        "total_players": len(players),
+    }
+
+
+@api_router.post("/events/{event_id}/backfill-serial-numbers")
+async def backfill_serial_numbers(event_id: str, current_user: dict = Depends(require_event_organizer)):
+    """Assign stored serials to already-approved players (issue #91).
+
+    Only the event's organiser can run it. Players that already have a
+    serial keep it; unnumbered players get the next numbers in approval
+    order (registration approved_at, then id for players with no
+    registration). Idempotent: re-running assigns only players that are
+    still unnumbered, continuing after the highest serial assigned.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only backfill serial numbers for events you created",
+            )
+
+        if _USE_POSTGRES and _pg:
+            return _pg.backfill_serial_numbers(event_id)
+
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+
+        try:
+            return _backfill_serial_numbers_firestore(event_id)
+        except ValueError as ve:
+            raise HTTPException(status_code=404, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 @api_router.post("/players", response_model=Player)
 async def create_player(player_data: PlayerCreate, current_user: dict = Depends(require_event_organizer)):
@@ -3622,9 +3792,14 @@ async def create_player(player_data: PlayerCreate, current_user: dict = Depends(
         player_id = str(uuid.uuid4())
         player_doc = {
             'id': player_id,
+            'event_id': category_data['event_id'],
             'name': player_data.name,
             'category_id': player_data.category_id,
             'base_price': player_data.base_price,
+            # Stored serial (issue #91): next number for the event.
+            'serial_number': _next_serial_number_firestore(
+                category_data['event_id']
+            ),
             'current_price': None,
             'photo_url': player_data.photo_url,
             'age': player_data.age,
@@ -3726,7 +3901,13 @@ async def bulk_upload_players(
         # Process each row
         created_players = []
         errors = []
-        
+
+        # Stored serials (issue #91): Firestore rows take the next
+        # numbers in sheet order; Postgres assigns inside create_player.
+        next_serial = None
+        if db and not (_USE_POSTGRES and _pg):
+            next_serial = _next_serial_number_firestore(event_id)
+
         for index, row in df.iterrows():
             try:
                 # Get category_id and base_price
@@ -3791,7 +3972,12 @@ async def bulk_upload_players(
                     player_doc['stats'] = stats
                 else:
                     player_doc['stats'] = None
-                
+
+                # Stored serial (issue #91) for the Firestore path.
+                if next_serial is not None:
+                    player_doc['serial_number'] = next_serial
+                    next_serial += 1
+
                 # Save to active backend
                 if _USE_POSTGRES and _pg:
                     _pg.create_player(player_doc)
@@ -4494,85 +4680,45 @@ async def fix_current_players(event_id: str, current_user: dict = Depends(requir
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-def _player_serial_counts(event_id: str) -> dict[str, int]:
-    """Total + completed (sold/unsold) player counts for the display-board
-    serial number (issue #83). The player on the block is serial
-    completed + 1; a just-sold/unsold player is serial completed.
-    Returns zeros when the counts cannot be read; callers hide the badge.
-
-    Firestore player docs carry category_id, not event_id (the Player
-    model has no event_id field), so the event_id query below matches
-    nothing for them. Mirror pg_repo.get_player_counts: when the
-    event_id count is zero, count via the event's categories instead.
-    All fallback queries are single-field, so no composite index is
-    needed.
-    """
-    if _USE_POSTGRES and _pg:
-        try:
-            return _pg.get_player_counts(event_id)
-        except Exception as e:
-            logger.warning("player serial counts failed (postgres): %s", e)
-            return {"total": 0, "completed": 0}
-    if not db:
-        return {"total": 0, "completed": 0}
+def _enrich_last_result_serial(auction, player_lookup) -> None:
+    """Stash the stored serial (issue #91) on last_result, so the public
+    board's celebration frame — built from last_result, with no player
+    row — can show the just-sold/unsold player's serial."""
+    if not auction:
+        return
+    lr = auction.get("last_result")
+    if not isinstance(lr, dict) or not lr.get("player_id"):
+        return
+    if isinstance(lr.get("serial_number"), int):
+        return
     try:
-        players_ref = db.collection("players")
-        total = players_ref.where("event_id", "==", event_id).count().get()
-        completed = (
-            players_ref.where("event_id", "==", event_id)
-            .where("status", "in", ["sold", "unsold"])
-            .count()
-            .get()
-        )
-        counts = {
-            "total": int(total[0].value) if total else 0,
-            "completed": int(completed[0].value) if completed else 0,
+        player = player_lookup(lr["player_id"])
+    except Exception:
+        return
+    if player and isinstance(player.get("serial_number"), int):
+        auction["last_result"] = {
+            **lr,
+            "serial_number": player["serial_number"],
         }
-    except Exception as e:
-        logger.warning("player serial counts failed (firestore): %s", e)
-        counts = {"total": 0, "completed": 0}
-    if counts["total"] == 0:
-        # Players are linked to the event only via their category
-        # (get_auction_players resolves the same way). Count them by
-        # category_id, counting sold/unsold in Python — single-field
-        # queries need no composite index.
-        try:
-            cat_ids = [
-                c.id
-                for c in db.collection("categories")
-                .where("event_id", "==", event_id)
-                .stream()
-            ]
-            total = 0
-            completed = 0
-            for cid in cat_ids:
-                for doc in (
-                    db.collection("players")
-                    .where("category_id", "==", cid)
-                    .stream()
-                ):
-                    total += 1
-                    if (doc.to_dict() or {}).get("status") in ("sold", "unsold"):
-                        completed += 1
-            counts = {"total": total, "completed": completed}
-        except Exception as e2:
-            logger.warning(
-                "player serial counts category fallback failed (firestore): %s",
-                e2,
-            )
-    return counts
 
 
-def _serial_for_player(counts: dict[str, int], player: Optional[dict]) -> Optional[int]:
-    """Serial number for a player from counts, or None when unavailable."""
-    if not counts.get("total"):
+def _stored_serial_for_state(player_lookup, state: dict) -> Optional[int]:
+    """Stored serial (issue #91) for the player on the block — or for
+    the just-sold/unsold player in the celebration frame, when the block
+    has already been cleared. None when the player has no serial yet."""
+    player_id = state.get("current_player_id")
+    if not player_id:
+        player_id = (state.get("last_result") or {}).get("player_id")
+    if not player_id:
+        return None
+    try:
+        player = player_lookup(player_id)
+    except Exception:
         return None
     if not player:
         return None
-    status = (player.get("status") or "").lower()
-    if status in ("sold", "unsold"):
-        return counts["completed"]
-    return counts["completed"] + 1
+    serial = player.get("serial_number")
+    return int(serial) if isinstance(serial, int) else None
 
 
 @api_router.get("/auction/state/{event_id}", response_model=AuctionState)
@@ -4591,24 +4737,18 @@ async def get_auction_state(event_id: str):
             # Ensure id field
             if 'id' not in state:
                 state['id'] = f"auction_{event_id}"
-            counts = _player_serial_counts(event_id)
-            state["total_players"] = counts["total"] or None
-            player = None
-            if state.get("current_player_id"):
-                player = _pg.get_player(state["current_player_id"])
-            serial = _serial_for_player(counts, player)
-            if serial is None and (state.get("last_result") or {}).get("player_id"):
-                # Celebration frame: the just-sold/unsold player is the
-                # completed count itself.
-                serial = counts["completed"] if counts.get("total") else None
-            state["player_number"] = serial
+            # Stored serial (issue #91): the player on the block shows
+            # their assigned serial_number, not a computed N of M.
+            state["player_number"] = _stored_serial_for_state(
+                _pg.get_player, state
+            )
             return AuctionState(**state)
         if not db:
             raise HTTPException(status_code=503, detail="Database not available")
-        
+
         auction_state_id = f"auction_{event_id}"
         state_doc = db.collection('auction_state').document(auction_state_id).get()
-        
+
         if not state_doc.exists:
             # Return default state
             return AuctionState(
@@ -4616,7 +4756,7 @@ async def get_auction_state(event_id: str):
                 event_id=event_id,
                 status=AuctionStatus.NOT_STARTED
             )
-        
+
         state = state_doc.to_dict()
         # Docs written before id/event_id were stored (or by a path that
         # omits them) fail AuctionState validation with a 400, so the
@@ -4626,17 +4766,14 @@ async def get_auction_state(event_id: str):
             state['id'] = auction_state_id
         if 'event_id' not in state:
             state['event_id'] = event_id
-        counts = _player_serial_counts(event_id)
-        state["total_players"] = counts["total"] or None
-        player = None
-        if state.get("current_player_id"):
-            pdoc = db.collection('players').document(state["current_player_id"]).get()
-            if pdoc.exists:
-                player = {**pdoc.to_dict(), 'id': pdoc.id}
-        serial = _serial_for_player(counts, player)
-        if serial is None and (state.get("last_result") or {}).get("player_id"):
-            serial = counts["completed"] if counts.get("total") else None
-        state["player_number"] = serial
+
+        def _firestore_player(player_id: str) -> Optional[dict]:
+            pdoc = db.collection('players').document(player_id).get()
+            return {**pdoc.to_dict(), 'id': pdoc.id} if pdoc.exists else None
+
+        state["player_number"] = _stored_serial_for_state(
+            _firestore_player, state
+        )
         return AuctionState(**state)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

@@ -193,5 +193,49 @@ describe('Amount Paid column (issue #81)', () => {
 
     expect(firstSheetRows()[0]['Amount Paid']).toBe(2500);
   });
+
+  test('a player serial_number is exported zero-padded (issue #91)', () => {
+    const player = {
+      id: 'p1',
+      name: 'Arjun',
+      status: 'available',
+      category_id: 'cat1',
+      base_price: 10000,
+      serial_number: 27,
+    };
+
+    exportRegistrationsToExcel([], [player], categories, event, 'players');
+
+    expect(firstSheetRows()[0]['Serial Number']).toBe('027');
+  });
+
+  test('an approved registration exports its player serial (issue #91)', () => {
+    const reg = makeReg({ status: 'approved', player_id: 'p1' });
+    const player = {
+      id: 'p1',
+      name: 'Arjun',
+      status: 'available',
+      category_id: 'cat1',
+      serial_number: 3,
+    };
+
+    exportRegistrationsToExcel([reg], [player], categories, event, 'approved');
+
+    expect(firstSheetRows()[0]['Serial Number']).toBe('003');
+  });
+
+  test('a player without a serial exports a blank Serial Number', () => {
+    const player = {
+      id: 'p1',
+      name: 'Arjun',
+      status: 'available',
+      category_id: 'cat1',
+      base_price: 10000,
+    };
+
+    exportRegistrationsToExcel([], [player], categories, event, 'players');
+
+    expect(firstSheetRows()[0]['Serial Number'] ?? '').toBe('');
+  });
 });
 
