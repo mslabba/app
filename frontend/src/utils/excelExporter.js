@@ -1,4 +1,5 @@
 import { describeExtraFields } from '@/lib/registrationFormConfig';
+import { formatSerialNumber } from './serialNumber';
 import * as XLSX from 'xlsx';
 
 // Excel caps every cell at 32,767 characters — a longer value makes
@@ -63,6 +64,9 @@ const resolveCategoryName = (item, categories) => {
 const mapRegistrationToExcelRow = (item, index, categories, event, isPlayer = false) => {
   const row = {
     'S.No': index + 1,
+    // Stored serial number (issue #91), zero-padded like the cards.
+    // Blank for registrations/players with no serial yet.
+    'Serial Number': formatSerialNumber(item.serial_number) ?? '',
     'Name': item.name || '',
     'Status': item.status === 'pending_approval' ? 'Pending' :
       item.status === 'player' ? 'Player' :
@@ -130,6 +134,16 @@ export const exportRegistrationsToExcel = (registrations, players, categories, e
   let filteredData = [];
   let sheetName = '';
 
+  // Stored serials (issue #91) live on the player; an approved
+  // registration shows its player's serial via player_id.
+  const serialByPlayerId = new Map(
+    (players || []).map((p) => [p.id, p.serial_number])
+  );
+  const withPlayerSerial = (reg) => ({
+    ...reg,
+    serial_number: serialByPlayerId.get(reg.player_id) ?? reg.serial_number ?? null,
+  });
+
   if (statusFilter === 'players') {
     // Export players (approved and added to auction)
     filteredData = players.map(player => ({
@@ -140,7 +154,7 @@ export const exportRegistrationsToExcel = (registrations, players, categories, e
     sheetName = 'Players';
   } else if (statusFilter === 'all') {
     // Export all registrations
-    filteredData = registrations.map(reg => ({
+    filteredData = registrations.map(reg => withPlayerSerial({
       ...reg,
       category_name: categories.find(c => c.id === reg.category_id)?.name || ''
     }));
@@ -149,7 +163,7 @@ export const exportRegistrationsToExcel = (registrations, players, categories, e
     // Export filtered registrations
     filteredData = registrations
       .filter(reg => reg.status === statusFilter)
-      .map(reg => ({
+      .map(reg => withPlayerSerial({
         ...reg,
         category_name: categories.find(c => c.id === reg.category_id)?.name || ''
       }));
@@ -181,6 +195,7 @@ export const exportRegistrationsToExcel = (registrations, players, categories, e
   // Set column widths
   const columnWidths = [
     { wch: 5 },   // S.No
+    { wch: 10 },  // Serial Number
     { wch: 25 },  // Name
     { wch: 12 },  // Status
     { wch: 30 },  // Email
@@ -227,13 +242,23 @@ export const exportRegistrationsToExcel = (registrations, players, categories, e
 export const exportAllToExcel = (registrations, players, categories, event) => {
   const workbook = XLSX.utils.book_new();
 
+  // Stored serials (issue #91) live on the player; an approved
+  // registration shows its player's serial via player_id.
+  const serialByPlayerId = new Map(
+    (players || []).map((p) => [p.id, p.serial_number])
+  );
+  const withPlayerSerial = (reg) => ({
+    ...reg,
+    serial_number: serialByPlayerId.get(reg.player_id) ?? reg.serial_number ?? null,
+  });
+
   // Helper function to map data (shared with exportRegistrationsToExcel)
   const mapToExcelRow = (item, index, isPlayer = false) =>
     mapRegistrationToExcelRow(item, index, categories, event, isPlayer);
 
   // Column widths
   const columnWidths = [
-    { wch: 5 }, { wch: 25 }, { wch: 12 }, { wch: 30 }, { wch: 15 },
+    { wch: 5 }, { wch: 10 }, { wch: 25 }, { wch: 12 }, { wch: 30 }, { wch: 15 },
     { wch: 8 }, { wch: 15 }, { wch: 20 }, { wch: 15 }, { wch: 20 },
     { wch: 15 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 15 },
     { wch: 40 }, { wch: 50 }, { wch: 50 }, { wch: 20 }
@@ -242,7 +267,7 @@ export const exportAllToExcel = (registrations, players, categories, event) => {
   // Sheet 1: Pending Registrations
   const pendingData = registrations
     .filter(r => r.status === 'pending_approval')
-    .map((r, i) => mapToExcelRow(r, i));
+    .map((r, i) => mapToExcelRow(withPlayerSerial(r), i));
   if (pendingData.length > 0) {
     const pendingSheet = XLSX.utils.json_to_sheet(pendingData);
     pendingSheet['!cols'] = columnWidths;
@@ -252,7 +277,7 @@ export const exportAllToExcel = (registrations, players, categories, event) => {
   // Sheet 2: Approved Registrations
   const approvedData = registrations
     .filter(r => r.status === 'approved')
-    .map((r, i) => mapToExcelRow(r, i));
+    .map((r, i) => mapToExcelRow(withPlayerSerial(r), i));
   if (approvedData.length > 0) {
     const approvedSheet = XLSX.utils.json_to_sheet(approvedData);
     approvedSheet['!cols'] = columnWidths;
@@ -270,7 +295,7 @@ export const exportAllToExcel = (registrations, players, categories, event) => {
   // Sheet 4: Rejected Registrations
   const rejectedData = registrations
     .filter(r => r.status === 'rejected')
-    .map((r, i) => mapToExcelRow(r, i));
+    .map((r, i) => mapToExcelRow(withPlayerSerial(r), i));
   if (rejectedData.length > 0) {
     const rejectedSheet = XLSX.utils.json_to_sheet(rejectedData);
     rejectedSheet['!cols'] = columnWidths;

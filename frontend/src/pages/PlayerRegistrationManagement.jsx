@@ -28,13 +28,15 @@ import {
   FileText,
   Copy,
   Check,
-  Search
+  Search,
+  Hash
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import { shortReference } from '@/lib/registrationReference';
 import { generateRegistrationsPDF } from '@/utils/pdfGenerator';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialNumber } from '@/utils/serialNumber';
 import { describeExtraFields } from '@/lib/registrationFormConfig';
 import { exportRegistrationsToExcel, exportAllToExcel } from '@/utils/excelExporter';
 
@@ -62,6 +64,7 @@ const PlayerRegistrationManagement = () => {
   const [uploadResults, setUploadResults] = useState(null);
   const [selectedPlayers, setSelectedPlayers] = useState([]);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [backfillingSerials, setBackfillingSerials] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -145,6 +148,31 @@ const PlayerRegistrationManagement = () => {
       toast.error(error.response?.data?.detail || error.message || 'Failed to upload photos');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleBackfillSerials = async () => {
+    // Stored serials (issue #91): players approved before serials
+    // existed have none. Idempotent — players that already have a
+    // serial keep it, so this is safe to re-run.
+    if (!window.confirm('Assign serial numbers to approved players who do not have one yet? Players are numbered in approval order, starting from the event\u2019s starting number. Players that already have a serial keep theirs.')) return;
+    try {
+      setBackfillingSerials(true);
+      const res = await axios.post(`${API}/events/${eventId}/backfill-serial-numbers`, {}, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const { assigned = 0, already_numbered = 0, total_players = 0 } = res.data || {};
+      if (assigned === 0) {
+        toast.info(`All ${total_players} players already have serial numbers.`);
+      } else {
+        toast.success(`Assigned serial numbers to ${assigned} player${assigned === 1 ? '' : 's'} (${already_numbered} already had one).`);
+      }
+      await fetchData();
+    } catch (error) {
+      console.error('Failed to backfill serial numbers:', error);
+      toast.error(error.response?.data?.detail || 'Failed to assign serial numbers');
+    } finally {
+      setBackfillingSerials(false);
     }
   };
 
@@ -243,9 +271,14 @@ const PlayerRegistrationManagement = () => {
         base_price: parseInt(basePrice)
       }, {
         headers: { Authorization: `Bearer ${token}` }
+      }).then((res) => {
+        const serial = formatSerialNumber(res.data?.serial_number);
+        toast.success(
+          serial
+            ? `Registration approved successfully! Serial #${serial}`
+            : 'Registration approved successfully!'
+        );
       });
-
-      toast.success('Registration approved successfully!');
       fetchData();
     } catch (error) {
       console.error('Approval failed:', error);
@@ -798,6 +831,17 @@ const PlayerRegistrationManagement = () => {
                     <Button
                       size="sm"
                       variant="outline"
+                      className="bg-white/10 border-white/20 text-white hover:bg-white/20"
+                      onClick={handleBackfillSerials}
+                      disabled={backfillingSerials || approvedRegistrations.length === 0}
+                      title="Give a serial number to approved players who do not have one yet, in approval order"
+                    >
+                      <Hash className="w-4 h-4 mr-2" />
+                      {backfillingSerials ? 'Assigning…' : 'Assign Serial Numbers'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
                       className="bg-green-600/80 border-green-500 text-white hover:bg-green-700"
                       onClick={() => handleExportExcel('approved')}
                       disabled={approvedRegistrations.length === 0}
@@ -820,7 +864,10 @@ const PlayerRegistrationManagement = () => {
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredApproved.map((registration) => (
+                  {filteredApproved.map((registration) => {
+                    const approvedPlayer = players.find((p) => p.id === registration.player_id);
+                    const serial = formatSerialNumber(approvedPlayer?.serial_number);
+                    return (
                     <Card key={registration.id} className="bg-white/10 border-white/20">
                       <CardContent className="p-4">
                         <div className="flex items-start justify-between mb-3">
@@ -829,6 +876,11 @@ const PlayerRegistrationManagement = () => {
                             <p className="text-sm text-white/70">
                               Approved: {new Date(registration.approved_at).toLocaleDateString()}
                             </p>
+                            {serial && (
+                              <p className="text-sm font-mono font-bold text-amber-300">
+                                Serial #{serial}
+                              </p>
+                            )}
                           </div>
                           {getStatusBadge(registration.status)}
                         </div>
@@ -871,7 +923,8 @@ const PlayerRegistrationManagement = () => {
                         </Button>
                       </CardContent>
                     </Card>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {filteredApproved.length === 0 && (

@@ -42,7 +42,9 @@ const EventManagement = () => {
       registration_fee: null
     },
     has_registration_limit: false,
-    registration_limit: null
+    registration_limit: null,
+    // Stored player serials (issue #91): first number assigned on approval.
+    serial_starting_number: 1
   });
 
   useEffect(() => {
@@ -103,7 +105,8 @@ const EventManagement = () => {
         registration_fee: null
       },
       has_registration_limit: event.has_registration_limit || false,
-      registration_limit: event.registration_limit || null
+      registration_limit: event.registration_limit || null,
+      serial_starting_number: event.serial_starting_number ?? 1
     });
     setIsDialogOpen(true);
   };
@@ -130,7 +133,8 @@ const EventManagement = () => {
         registration_fee: null
       },
       has_registration_limit: false,
-      registration_limit: null
+      registration_limit: null,
+      serial_starting_number: 1
     });
   };
 
@@ -370,6 +374,23 @@ const EventManagement = () => {
                         </p>
                       </div>
                     )}
+                    <div className="space-y-2">
+                      <Label htmlFor="serial-starting-number">Starting Serial Number</Label>
+                      <Input
+                        id="serial-starting-number"
+                        type="number"
+                        min="1"
+                        placeholder="1"
+                        value={formData.serial_starting_number ?? ''}
+                        onChange={(e) => setFormData({
+                          ...formData,
+                          serial_starting_number: e.target.value ? parseInt(e.target.value, 10) : 1
+                        })}
+                      />
+                      <p className="text-sm text-muted-foreground">
+                        First number given when a player is approved (default 1). Players are numbered in approval order.
+                      </p>
+                    </div>
                   </div>
                 </div>
                 <Button type="submit" className="w-full" disabled={loading} data-testid="submit-event-button">

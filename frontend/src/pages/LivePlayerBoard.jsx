@@ -6,6 +6,9 @@ import PlayerSpinner from '@/components/PlayerSpinner';
 import { formatInr, usePublicLiveBoard } from '@/lib/publicLiveApi';
 import { formatTimer, useAuctionCountdown } from '@/lib/auctionTimer';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialLabel } from '@/utils/serialNumber';
+import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
+import PlayerCard from '@/components/PlayerCard';
 import { cn } from '@/lib/utils';
 
 const stateLabel = {
@@ -67,8 +70,6 @@ export default function LivePlayerBoard() {
 
   const photoSrc = convertGoogleDriveUrl(player?.photo_url);
   const status = (auction.status || '').toLowerCase();
-  const stats = player?.stats || {};
-  const statEntries = Object.entries(stats).filter(([, v]) => v != null).slice(0, 4);
   const showSoldFrame = display === 'sold' || display === 'unsold';
   const spin = auction.spin;
   // Latch spin session so polling re-renders don't remount/restart the wheel
@@ -158,8 +159,7 @@ export default function LivePlayerBoard() {
             teamName={player.sold_to_team_name || auction.current_team_name}
             price={player.sold_price ?? bid}
             photoUrl={photoSrc}
-            playerNumber={player.player_number}
-            totalPlayers={player.total_players}
+            playerNumber={player.serial_number}
           />
         )}
 
@@ -179,12 +179,12 @@ export default function LivePlayerBoard() {
             >
               {stateLabel[display] || status || 'Live'}
             </span>
-            {player?.player_number != null && player?.total_players != null && (
+            {player?.serial_number != null && (
               <span
                 className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-[10px] font-bold tracking-wide text-white ring-1 ring-white/20 sm:text-xs"
                 style={{ animationDelay: '0.06s' }}
               >
-                Player {player.player_number} of {player.total_players}
+                {formatSerialLabel(player.serial_number)}
               </span>
             )}
           </span>
@@ -222,134 +222,42 @@ export default function LivePlayerBoard() {
         {player && !showSoldFrame && (
           <div
             key={player.id || player.name}
-            className="block-enter grid min-h-0 flex-1 grid-cols-1 items-center gap-3 overflow-hidden lg:grid-cols-12 lg:gap-6"
+            className="block-enter flex min-h-0 flex-1 flex-col justify-center gap-3 overflow-hidden"
           >
-            {/* Photo — constrained height so viewport fits */}
-            <div className="flex min-h-0 items-center justify-center lg:col-span-5">
-              <div className="relative mx-auto aspect-square h-full max-h-[min(42vh,380px)] w-full max-w-[min(42vh,380px)]">
-                {/* Soft entry ring */}
-                <div
-                  className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem] ring-2 ring-red-400/50"
-                  aria-hidden
-                />
-                <div className="block-photo-enter relative h-full w-full overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/15">
-                  {photoSrc ? (
-                    <img
-                      src={photoSrc}
-                      alt=""
-                      className="h-full w-full object-cover"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-6xl font-black text-white/20">
-                      {(player.name || '?').charAt(0)}
-                    </div>
-                  )}
-                  {player.category_name && (
-                    <span
-                      className="absolute bottom-2 left-2 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow sm:text-xs"
-                      style={{ backgroundColor: player.category_color || '#e11d2e' }}
+            {/* Player card from the uploaded template (issue #92) —
+                same card + config as the PDF export. */}
+            <div className="mx-auto w-full max-w-5xl shrink-0">
+              <PlayerCard
+                player={player}
+                leagueName={data?.event?.name}
+                categoryName={player.category_name}
+                currentBid={bid}
+                config={normalizePlayerCardConfig(data?.event?.player_card_config)}
+                photoSrc={photoSrc}
+                bidPulse={bidPulse}
+              />
+            </div>
+
+            {latestBids.length > 0 && (
+              <div className="block-fade-up mx-auto w-full max-w-5xl shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-white/40">
+                  Latest bids
+                </p>
+                <ul className="space-y-0.5">
+                  {latestBids.map((b, i) => (
+                    <li
+                      key={`${b.timestamp || i}-${b.amount}-${b.team_name}`}
+                      className="flex justify-between gap-2 text-sm"
                     >
-                      {player.category_name}
-                    </span>
-                  )}
-                </div>
+                      <span className="truncate text-white/75">{b.team_name || 'Team'}</span>
+                      <span className="shrink-0 font-bold tabular-nums text-amber-200">
+                        {formatInr(b.amount)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-            </div>
-
-            <div className="flex min-h-0 flex-col justify-center gap-2 overflow-hidden lg:col-span-7">
-              <h1
-                className="block-fade-up truncate text-3xl font-black tracking-tight sm:text-4xl md:text-5xl lg:text-6xl"
-                style={{ animationDelay: '0.12s' }}
-              >
-                {player.name}
-              </h1>
-              <p
-                className="block-fade-up truncate text-sm text-white/55 sm:text-base"
-                style={{ animationDelay: '0.2s' }}
-              >
-                {[
-                  player.position,
-                  player.specialty,
-                  player.age != null ? `Age ${player.age}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || 'Player'}
-              </p>
-
-              <div
-                className={cn(
-                  'block-fade-up rounded-2xl border border-white/10 bg-black/30 px-4 py-3 transition sm:px-6 sm:py-4',
-                  bidPulse && 'border-amber-400/50 ring-2 ring-amber-400/40'
-                )}
-                style={{ animationDelay: '0.28s' }}
-              >
-                <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/45">
-                  Current bid
-                </p>
-                <p
-                  className={cn(
-                    'font-black tabular-nums text-amber-300',
-                    'text-4xl sm:text-5xl md:text-6xl lg:text-7xl',
-                    bidPulse && 'text-amber-200'
-                  )}
-                >
-                  {formatInr(bid)}
-                </p>
-                <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm sm:text-base">
-                  {auction.current_team_name && (
-                    <span className="text-white/80">
-                      Leading:{' '}
-                      <span className="font-bold text-white">{auction.current_team_name}</span>
-                    </span>
-                  )}
-                  {player.base_price != null && (
-                    <span className="text-white/40">Base {formatInr(player.base_price)}</span>
-                  )}
-                </div>
-              </div>
-
-              <div
-                className="block-fade-up grid min-h-0 grid-cols-1 gap-2 sm:grid-cols-2"
-                style={{ animationDelay: '0.38s' }}
-              >
-                {latestBids.length > 0 && (
-                  <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
-                    <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-white/40">
-                      Latest bids
-                    </p>
-                    <ul className="space-y-0.5">
-                      {latestBids.map((b, i) => (
-                        <li
-                          key={`${b.timestamp || i}-${b.amount}-${b.team_name}`}
-                          className="flex justify-between gap-2 text-sm"
-                        >
-                          <span className="truncate text-white/75">{b.team_name || 'Team'}</span>
-                          <span className="shrink-0 font-bold tabular-nums text-amber-200">
-                            {formatInr(b.amount)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {statEntries.length > 0 && (
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-2">
-                    {statEntries.map(([k, v]) => (
-                      <div
-                        key={k}
-                        className="rounded-lg border border-white/10 bg-white/5 px-2 py-1.5 text-center"
-                      >
-                        <p className="text-base font-bold tabular-nums sm:text-lg">{v}</p>
-                        <p className="text-[9px] uppercase tracking-wide text-white/40">{k}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            )}
           </div>
         )}
       </div>

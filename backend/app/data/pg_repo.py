@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.data.serializers import (
@@ -180,6 +180,8 @@ def create_event(data: dict[str, Any]) -> dict[str, Any]:
             has_registration_limit=bool(data.get("has_registration_limit")),
             registration_limit=data.get("registration_limit"),
             registration_form_config=data.get("registration_form_config"),
+            serial_starting_number=data.get("serial_starting_number") or 1,
+            player_card_config=data.get("player_card_config"),
         )
         s.add(e)
         s.commit()
@@ -370,62 +372,53 @@ def list_players_for_event(
         return [player_to_dict(p) for p in players]
 
 
-def get_player_counts(event_id: str) -> dict[str, int]:
-    """Cheap counts for the display-board serial number (issue #83).
+def _serial_start_for_event(s: Session, event_id: Optional[str]) -> int:
+    """First serial number for an event (issue #91); 1 when unset."""
+    if not event_id:
+        return 1
+    event = s.get(Event, event_id)
+    start = getattr(event, "serial_starting_number", None) if event else None
+    return int(start) if start else 1
 
-    Returns {"total": <players in event>, "completed": <sold + unsold>}.
-    The player on the block is serial completed + 1; a just-sold/unsold
-    player is serial completed. Mirrors list_players_for_event: players
-    linked only via category count when none carries the event_id.
-    """
-    with _session() as s:
-        total = (
-            s.scalar(
-                select(func.count())
-                .select_from(Player)
-                .where(Player.event_id == event_id)
-            )
-            or 0
-        )
-        completed = (
-            s.scalar(
-                select(func.count())
-                .select_from(Player)
-                .where(
-                    Player.event_id == event_id,
-                    Player.status.in_(["sold", "unsold"]),
-                )
-            )
-            or 0
-        )
-        if total == 0:
-            cat_ids = [
-                c.id
-                for c in s.scalars(
-                    select(Category).where(Category.event_id == event_id)
-                ).all()
-            ]
-            if cat_ids:
-                total = (
-                    s.scalar(
-                        select(func.count())
-                        .select_from(Player)
-                        .where(Player.category_id.in_(cat_ids))
-                    )
-                    or 0
-                )
-                completed = (
-                    s.scalar(
-                        select(func.count())
-                        .select_from(Player)
-                        .where(
-                            Player.category_id.in_(cat_ids),
-                            Player.status.in_(["sold", "unsold"]),
-                        )
-                    )
-                    or 0
-                )
-        return {"total": int(total), "completed": int(completed)}
+
+def _event_player_rows(s: Session, event_id: str) -> list[Player]:
+    """Players of an event, by event_id, falling back to the event's
+    categories (mirrors list_players_for_event — older rows carry only
+    category_id)."""
+    rows = list(
+        s.scalars(select(Player).where(Player.event_id == event_id)).all()
+    )
+    if rows:
+        return rows
+    cat_ids = [
+        c.id
+        for c in s.scalars(
+            select(Category).where(Category.event_id == event_id)
+        ).all()
+    ]
+    if not cat_ids:
+        return []
+    return list(
+        s.scalars(select(Player).where(Player.category_id.in_(cat_ids))).all()
+    )
+
+
+def _max_serial_number(s: Session, event_id: str) -> Optional[int]:
+    """Highest stored serial number in the event, or None if none yet."""
+    serials = [
+        p.serial_number
+        for p in _event_player_rows(s, event_id)
+        if p.serial_number is not None
+    ]
+    return max(serials) if serials else None
+
+
+def _next_serial_number(s: Session, event_id: str) -> int:
+    """Next stored serial for the event (issue #91): one past the
+    highest already assigned, never below the event's starting number."""
+    start = _serial_start_for_event(s, event_id)
+    top = _max_serial_number(s, event_id)
+    return max(start, top + 1) if top is not None else start
 
 
 def get_player(player_id: str) -> Optional[dict[str, Any]]:
@@ -729,12 +722,19 @@ def create_player(data: dict[str, Any]) -> dict[str, Any]:
             cat = s.get(Category, data["category_id"])
             if cat:
                 event_id = cat.event_id
+        # Stored serial (issue #91): honour an explicit number (bulk
+        # upload assigns its own sequence), otherwise take the next one
+        # for the event.
+        serial_number = data.get("serial_number")
+        if serial_number is None and event_id:
+            serial_number = _next_serial_number(s, event_id)
         p = Player(
             id=data["id"],
             event_id=event_id,
             category_id=data["category_id"],
             name=data["name"],
             base_price=data.get("base_price") or 0,
+            serial_number=serial_number,
             current_price=data.get("current_price"),
             photo_url=data.get("photo_url"),
             age=data.get("age"),
@@ -907,6 +907,9 @@ def approve_registration_atomic(
             category_id=category_id,
             name=r.name or "Unknown",
             base_price=base_price,
+            # Stored serial (issue #91): next number for the event,
+            # starting from the event's serial_starting_number.
+            serial_number=_next_serial_number(s, r.event_id or cat.event_id),
             age=r.age,
             position=r.position,
             specialty=r.specialty,
@@ -925,7 +928,59 @@ def approve_registration_atomic(
         r.approved_at = datetime.now(timezone.utc)
         r.player_id = player_id
         s.commit()
-        return {"player_id": player_id, "registration_id": registration_id}
+        return {
+            "player_id": player_id,
+            "registration_id": registration_id,
+            "serial_number": p.serial_number,
+        }
+
+
+def backfill_serial_numbers(event_id: str) -> dict[str, int]:
+    """Assign stored serials to already-approved players (issue #91).
+
+    Players that already have a serial keep it; unnumbered players get
+    the next numbers in approval order (registration approved_at, then
+    id for players with no registration). Idempotent: re-running assigns
+    only players that are still unnumbered, continuing after the
+    highest serial already assigned.
+    """
+    with _session() as s:
+        players = _event_player_rows(s, event_id)
+        numbered = [p for p in players if p.serial_number is not None]
+        unnumbered = [p for p in players if p.serial_number is None]
+        if not unnumbered:
+            return {
+                "assigned": 0,
+                "already_numbered": len(numbered),
+                "total_players": len(players),
+            }
+        approved_at: dict[str, Optional[datetime]] = {}
+        regs = s.scalars(
+            select(PlayerRegistration).where(
+                PlayerRegistration.event_id == event_id,
+                PlayerRegistration.status == "approved",
+                PlayerRegistration.player_id.isnot(None),
+            )
+        ).all()
+        for reg in regs:
+            if reg.player_id:
+                approved_at[reg.player_id] = reg.approved_at
+        far_future = datetime.max.replace(tzinfo=timezone.utc)
+        unnumbered.sort(
+            key=lambda p: (approved_at.get(p.id) or far_future, p.id)
+        )
+        start = _serial_start_for_event(s, event_id)
+        top = max((p.serial_number for p in numbered), default=None)
+        nxt = max(start, top + 1) if top is not None else start
+        for p in unnumbered:
+            p.serial_number = nxt
+            nxt += 1
+        s.commit()
+        return {
+            "assigned": len(unnumbered),
+            "already_numbered": len(numbered),
+            "total_players": len(players),
+        }
 
 
 def make_unsold_available(event_id: str) -> int:

@@ -37,6 +37,9 @@ def _public_event(event: dict[str, Any]) -> dict[str, Any]:
         "banner_url": event.get("banner_url"),
         "status": event.get("status"),
         "date": event.get("date"),
+        # Player-card template config (issue #92): the public board
+        # renders the card with the organiser's field visibility.
+        "player_card_config": event.get("player_card_config"),
     }
 
 
@@ -145,8 +148,6 @@ def public_player_payload(
     category: Optional[dict[str, Any]],
     sold_team: Optional[dict[str, Any]],
     sponsors: list[dict[str, Any]],
-    completed_players: Optional[int] = None,
-    total_players: Optional[int] = None,
 ) -> dict[str, Any]:
     auction = auction or {
         "status": "not_started",
@@ -164,11 +165,12 @@ def public_player_payload(
         stats = player.get("stats") or {}
         if hasattr(stats, "model_dump"):
             stats = stats.model_dump()
-        # Only non-null stat keys
+        # Only non-null stat keys. strike_rate is the fourth stat on
+        # the player-card template (issue #92).
         clean_stats = {
             k: v
             for k, v in (stats or {}).items()
-            if v is not None and k in ("matches", "runs", "wickets", "goals", "assists")
+            if v is not None and k in ("matches", "runs", "wickets", "strike_rate", "goals", "assists")
         }
         public_player = {
             "id": player.get("id"),
@@ -178,6 +180,8 @@ def public_player_payload(
             "category_name": (category or {}).get("name"),
             "category_color": (category or {}).get("color"),
             "base_price": player.get("base_price"),
+            # Stored serial (issue #91), assigned at approval.
+            "serial_number": player.get("serial_number"),
             "position": player.get("position"),
             "specialty": player.get("specialty"),
             "age": player.get("age"),
@@ -198,6 +202,9 @@ def public_player_payload(
             "id": last_result.get("player_id"),
             "name": last_result.get("player_name"),
             "photo_url": last_result.get("photo_url"),
+            # Stored serial (issue #91); the server stashes it on
+            # last_result when it can resolve the player.
+            "serial_number": last_result.get("serial_number"),
             "status": last_result.get("type"),
             "sold_price": last_result.get("price"),
             "sold_to_team_id": last_result.get("team_id"),
@@ -208,21 +215,6 @@ def public_player_payload(
             "category_name": None,
             "stats": None,
         }
-
-    # Display-board serial number (issue #83): the player on the block is
-    # serial completed + 1; a just-sold/unsold player (synthetic, from
-    # last_result) is serial completed. Omitted when counts are unavailable.
-    if (
-        public_player is not None
-        and completed_players is not None
-        and total_players
-    ):
-        pstatus = (public_player.get("status") or "").lower()
-        if pstatus in ("sold", "unsold"):
-            public_player["player_number"] = completed_players
-        else:
-            public_player["player_number"] = completed_players + 1
-        public_player["total_players"] = total_players
 
     bid_history = auction.get("bid_history") or []
     if not isinstance(bid_history, list):

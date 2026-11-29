@@ -4,14 +4,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
-import { Badge } from '@/components/ui/badge';
 import { Trophy, Target } from 'lucide-react';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialLabel } from '@/utils/serialNumber';
 import { formatTimer, useBoardCountdown } from '@/lib/auctionTimer';
-import { describeExtraFields } from '@/lib/registrationFormConfig';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import BroadcastShell from '@/components/broadcast/BroadcastShell';
 import PlayerSpinner from '@/components/PlayerSpinner';
+import PlayerCard from '@/components/PlayerCard';
+import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
 import { cn } from '@/lib/utils';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -88,7 +89,6 @@ const AuctionDisplay = () => {
               photoUrl: convertGoogleDriveUrl(lr.photo_url),
               key: lr.at,
               playerNumber: state.player_number ?? null,
-              totalPlayers: state.total_players ?? null,
             });
           }
         }
@@ -113,7 +113,6 @@ const AuctionDisplay = () => {
                 photoUrl: convertGoogleDriveUrl(p.photo_url),
                 key: String(Date.now()),
                 playerNumber: state.player_number ?? null,
-                totalPlayers: state.total_players ?? null,
               });
             }
           }
@@ -181,35 +180,6 @@ const AuctionDisplay = () => {
 
   const logoFor = (teamId, teamName) =>
     (teamId && teamLogos[teamId]) || (teamName && teamLogos[`name:${teamName}`]) || null;
-
-  const playerAttributes = useMemo(() => {
-    if (!currentPlayer) return [];
-    const out = [];
-    describeExtraFields(event, currentPlayer.extra_fields).forEach((f) => {
-      if (f.value === '' || /^https?:\/\//i.test(f.value)) return;
-      out.push({ key: `x-${f.key}`, label: f.label, value: f.value });
-    });
-    const st = currentPlayer.stats || {};
-    [
-      ['matches', 'Matches'],
-      ['runs', 'Runs'],
-      ['wickets', 'Wickets'],
-      ['goals', 'Goals'],
-      ['assists', 'Assists'],
-    ].forEach(([k, label]) => {
-      if (st[k] != null && st[k] !== '') out.push({ key: `s-${k}`, label, value: String(st[k]) });
-    });
-    if (st.custom && typeof st.custom === 'object') {
-      Object.entries(st.custom).forEach(([k, v]) => {
-        if (v == null || v === '' || typeof v === 'object') return;
-        out.push({ key: `c-${k}`, label: k.replace(/_/g, ' '), value: String(v) });
-      });
-    }
-    if (currentPlayer.previous_team) {
-      out.push({ key: 'prev', label: 'Previous team', value: currentPlayer.previous_team });
-    }
-    return out.slice(0, 8);
-  }, [currentPlayer, event]);
 
   const bidAmount =
     auctionState?.current_bid ?? currentPlayer?.base_price ?? currentPlayer?.current_price;
@@ -292,7 +262,6 @@ const AuctionDisplay = () => {
             price={soldFlash.price}
             photoUrl={soldFlash.photoUrl}
             playerNumber={soldFlash.playerNumber}
-            totalPlayers={soldFlash.totalPlayers}
           />
         )}
 
@@ -310,15 +279,14 @@ const AuctionDisplay = () => {
                       <Trophy className="mr-1.5 h-4 w-4 text-red-300" />
                       On the block
                     </span>
-                    {auctionState.player_number != null &&
-                      auctionState.total_players != null && (
-                        <span
-                          className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-xs font-bold tracking-wide text-white ring-1 ring-white/20"
-                          style={{ animationDelay: '0.06s' }}
-                        >
-                          Player {auctionState.player_number} of {auctionState.total_players}
-                        </span>
-                      )}
+                    {auctionState.player_number != null && (
+                      <span
+                        className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-xs font-bold tracking-wide text-white ring-1 ring-white/20"
+                        style={{ animationDelay: '0.06s' }}
+                      >
+                        {formatSerialLabel(auctionState.player_number)}
+                      </span>
+                    )}
                   </span>
                   {showPaused && (
                     <span className="animate-pulse rounded-xl bg-amber-500/90 px-3 py-1 text-sm font-black uppercase tracking-widest text-black sm:text-base">
@@ -341,140 +309,55 @@ const AuctionDisplay = () => {
                   )}
                 </div>
 
-                <div className="grid min-h-0 flex-1 grid-cols-1 items-center gap-3 overflow-hidden md:grid-cols-2 md:gap-4">
-                  <div className="flex min-h-0 items-center justify-center">
-                    <div className="relative aspect-square h-full max-h-[min(40vh,320px)] w-full max-w-[min(40vh,320px)]">
-                      <div
-                        className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem] ring-2 ring-red-400/50"
-                        aria-hidden
-                      />
-                      <div className="block-photo-enter relative h-full w-full overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/15">
-                        {photoSrc ? (
-                          <img
-                            src={photoSrc}
-                            alt={currentPlayer.name}
-                            className="h-full w-full object-cover"
-                            onError={(e) => {
-                              e.currentTarget.style.display = 'none';
-                            }}
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-5xl font-black text-white/25">
-                            {(currentPlayer.name || '?').charAt(0)}
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                <div className="flex min-h-0 flex-1 flex-col justify-center gap-3 overflow-hidden">
+                  {/* Player card from the uploaded template (issue #92) —
+                      same card + config as the public LED wall and the
+                      PDF export. The extra-attributes grid is gone from
+                      the board: those fields stay in Player Management. */}
+                  <div className="mx-auto w-full max-w-4xl shrink-0">
+                    <PlayerCard
+                      player={currentPlayer}
+                      leagueName={event?.name}
+                      categoryName={categoryName}
+                      currentBid={bidAmount}
+                      config={normalizePlayerCardConfig(event?.player_card_config)}
+                      photoSrc={photoSrc}
+                      bidPulse={bidPulse}
+                    />
                   </div>
 
-                  <div className="flex min-h-0 flex-col justify-center gap-2 overflow-hidden">
-                    <h2
-                      className="block-fade-up truncate text-3xl font-black sm:text-4xl md:text-5xl"
-                      style={{ animationDelay: '0.12s' }}
-                    >
-                      {currentPlayer.name}
-                    </h2>
-                    <p
-                      className="block-fade-up truncate text-sm text-white/65"
-                      style={{ animationDelay: '0.2s' }}
-                    >
-                      {[currentPlayer.position, categoryName, currentPlayer.specialty]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
-                    <p
-                      className="block-fade-up text-xs text-white/45"
-                      style={{ animationDelay: '0.24s' }}
-                    >
-                      Base {formatCurrency(currentPlayer.base_price)}
-                    </p>
-
-                    {playerAttributes.length > 0 && (
-                      <div
-                        className="block-fade-up grid grid-cols-2 gap-1.5 sm:grid-cols-3"
-                        style={{ animationDelay: '0.27s' }}
-                      >
-                        {playerAttributes.map((a) => (
-                          <div
-                            key={a.key}
-                            className="min-w-0 rounded-lg border border-white/10 bg-white/5 px-2 py-1"
-                          >
-                            <p className="truncate text-[9px] font-semibold uppercase tracking-wider text-white/45">
-                              {a.label}
-                            </p>
-                            <p className="truncate text-sm font-bold text-white" title={a.value}>
-                              {a.value}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
+                  {latestBids.length > 0 && (
                     <div
-                      className={cn(
-                        'block-fade-up rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 sm:px-4 sm:py-3',
-                        bidPulse && 'block-bid-glow'
-                      )}
-                      style={{ animationDelay: '0.3s' }}
+                      className="block-fade-up mx-auto w-full max-w-4xl shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
+                      style={{ animationDelay: '0.4s' }}
                     >
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-200/80">
-                        Current bid
+                      <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-white/40">
+                        Latest bids
                       </p>
-                      <p className="text-4xl font-black tabular-nums text-amber-300 sm:text-5xl md:text-6xl">
-                        {formatCurrency(bidAmount)}
-                      </p>
-                      {auctionState.current_team_name && (
-                        <div className="mt-1.5 flex items-center gap-2">
-                          {logoFor(auctionState.current_team_id, auctionState.current_team_name) && (
-                            <img
-                              src={logoFor(auctionState.current_team_id, auctionState.current_team_name)}
-                              alt=""
-                              className="h-8 w-8 rounded-full bg-white object-contain p-0.5 ring-1 ring-white/30"
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none';
-                              }}
-                            />
-                          )}
-                          <Badge className="bg-emerald-600 text-white">
-                            Leading: {auctionState.current_team_name}
-                          </Badge>
-                        </div>
-                      )}
+                      <ul className="space-y-0.5 text-sm">
+                        {latestBids.map((b, i) => (
+                          <li
+                            key={`${b.timestamp || i}-${b.amount}-${b.team_name}`}
+                            className="flex justify-between gap-2 text-white/80"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {logoFor(b.team_id, b.team_name) && (
+                                <img
+                                  src={logoFor(b.team_id, b.team_name)}
+                                  alt=""
+                                  className="h-5 w-5 shrink-0 rounded-full bg-white object-contain"
+                                />
+                              )}
+                              <span className="truncate">{b.team_name || 'Team'}</span>
+                            </span>
+                            <span className="shrink-0 font-bold tabular-nums text-amber-200">
+                              {formatCurrency(b.amount)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-
-                    {latestBids.length > 0 && (
-                      <div
-                        className="block-fade-up rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                        style={{ animationDelay: '0.4s' }}
-                      >
-                        <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-white/40">
-                          Latest bids
-                        </p>
-                        <ul className="space-y-0.5 text-sm">
-                          {latestBids.map((b, i) => (
-                            <li
-                              key={`${b.timestamp || i}-${b.amount}-${b.team_name}`}
-                              className="flex justify-between gap-2 text-white/80"
-                            >
-                              <span className="flex min-w-0 items-center gap-1.5">
-                                {logoFor(b.team_id, b.team_name) && (
-                                  <img
-                                    src={logoFor(b.team_id, b.team_name)}
-                                    alt=""
-                                    className="h-5 w-5 shrink-0 rounded-full bg-white object-contain"
-                                  />
-                                )}
-                                <span className="truncate">{b.team_name || 'Team'}</span>
-                              </span>
-                              <span className="shrink-0 font-bold tabular-nums text-amber-200">
-                                {formatCurrency(b.amount)}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
+                  )}
                 </div>
               </div>
             ) : (
