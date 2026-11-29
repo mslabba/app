@@ -1,0 +1,69 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import PlayerCard from './PlayerCard';
+import {
+  SAMPLE_CARD_CURRENT_BID,
+  SAMPLE_CARD_PLAYER,
+} from '../lib/playerCardConfig';
+
+function renderCard(props = {}) {
+  return renderToStaticMarkup(
+    <PlayerCard
+      player={SAMPLE_CARD_PLAYER}
+      leagueName="FASHION PREMIER LEAGUE"
+      categoryName={SAMPLE_CARD_PLAYER.category_name}
+      currentBid={SAMPLE_CARD_CURRENT_BID}
+      {...props}
+    />
+  );
+}
+
+describe('PlayerCard (issue #92)', () => {
+  it('renders the uploaded template with the stored serial', () => {
+    const html = renderCard();
+    // Serial is the STORED serial_number 27, zero-padded ("027").
+    expect(html).toContain('027');
+    expect(html).toContain('ARJUN NAIR');
+    expect(html).toContain('PLATINUM');
+    expect(html).toContain('ALL-ROUNDER');
+    expect(html).toContain('42');
+    expect(html).toContain('1,186');
+    expect(html).toContain('38');
+    expect(html).toContain('142.6');
+    expect(html).toContain('STRIKE RATE');
+    expect(html).toContain('\u20B910,000');
+    expect(html).toContain('\u20B924,000');
+    expect(html).toContain('PowerAuction');
+    expect(html).toContain('FASHION PREMIER LEAGUE');
+  });
+
+  it('hides fields the organiser switched off', () => {
+    const html = renderCard({
+      config: {
+        showSerial: false,
+        showRuns: false,
+        showStrikeRate: false,
+        showCurrentBid: false,
+        showLeagueBadge: false,
+      },
+    });
+    expect(html).not.toContain('027');
+    expect(html).not.toContain('1,186');
+    expect(html).not.toContain('142.6');
+    expect(html).not.toContain('\u20B924,000');
+    expect(html).not.toContain('FASHION PREMIER LEAGUE');
+    // Everything else still shows.
+    expect(html).toContain('ARJUN NAIR');
+    expect(html).toContain('PLATINUM');
+    expect(html).toContain('38');
+    expect(html).toContain('\u20B910,000');
+  });
+
+  it('shows no serial badge for a player without a stored serial', () => {
+    const html = renderCard({
+      player: { ...SAMPLE_CARD_PLAYER, serial_number: null },
+    });
+    expect(html).not.toContain('027');
+    expect(html).toContain('ARJUN NAIR');
+  });
+});

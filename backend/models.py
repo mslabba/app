@@ -169,6 +169,12 @@ class EventCreate(BaseModel):
     # means "leave unchanged" on update (so a settings save that omits
     # the field cannot clobber a configured start back to 1).
     serial_starting_number: Optional[int] = None
+    # Player-card template config (issue #92): which template fields
+    # are visible on the LED-wall card and the PDF export. None means
+    # "leave unchanged" on update; the frontend sends the full config
+    # (see frontend/src/lib/playerCardConfig.js) when the organiser
+    # saves the card settings. Unknown keys are ignored client-side.
+    player_card_config: Optional[Dict[str, Any]] = None
 
     @field_validator("serial_starting_number")
     @classmethod
@@ -198,6 +204,10 @@ class Event(BaseModel):
     # Stored player serial numbers (issue #91): first number assigned in
     # this event (default 1). Old docs without the field read as 1.
     serial_starting_number: int = 1
+    # Player-card template config (issue #92): field-visibility toggles
+    # for the player card (LED wall + PDF export). None = never
+    # configured; the frontend treats that as "show everything".
+    player_card_config: Optional[Dict[str, Any]] = None
 
 # Category Models
 class CategoryCreate(BaseModel):
@@ -459,6 +469,10 @@ class PlayerStats(BaseModel):
     matches: Optional[int] = None
     runs: Optional[int] = None
     wickets: Optional[int] = None
+    # Strike rate (issue #92): the fourth stat on the player-card
+    # template (e.g. 142.6). Kept as a float; formatted with one decimal
+    # on the card.
+    strike_rate: Optional[float] = None
     goals: Optional[int] = None
     assists: Optional[int] = None
     custom: Optional[Dict[str, Any]] = None

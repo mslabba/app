@@ -72,6 +72,12 @@ class Event(Base):
     serial_starting_number: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1
     )
+    # Player-card template config (issue #92): field-visibility toggles
+    # for the player card (LED wall + PDF export). NULL = never
+    # configured; the frontend treats that as "show everything".
+    player_card_config: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=True
+    )
     raw_firestore: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
 
     categories: Mapped[list["Category"]] = relationship(back_populates="event")

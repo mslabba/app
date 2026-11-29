@@ -37,6 +37,9 @@ def _public_event(event: dict[str, Any]) -> dict[str, Any]:
         "banner_url": event.get("banner_url"),
         "status": event.get("status"),
         "date": event.get("date"),
+        # Player-card template config (issue #92): the public board
+        # renders the card with the organiser's field visibility.
+        "player_card_config": event.get("player_card_config"),
     }
 
 
@@ -162,11 +165,12 @@ def public_player_payload(
         stats = player.get("stats") or {}
         if hasattr(stats, "model_dump"):
             stats = stats.model_dump()
-        # Only non-null stat keys
+        # Only non-null stat keys. strike_rate is the fourth stat on
+        # the player-card template (issue #92).
         clean_stats = {
             k: v
             for k, v in (stats or {}).items()
-            if v is not None and k in ("matches", "runs", "wickets", "goals", "assists")
+            if v is not None and k in ("matches", "runs", "wickets", "strike_rate", "goals", "assists")
         }
         public_player = {
             "id": player.get("id"),

@@ -39,10 +39,18 @@ import {
   TicketPercent,
   Upload,
   Hash,
+  CreditCard,
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import ImageUpload from '@/components/ImageUpload';
+import PlayerCard from '@/components/PlayerCard';
+import {
+  PLAYER_CARD_CONFIG_FIELDS,
+  SAMPLE_CARD_CURRENT_BID,
+  SAMPLE_CARD_PLAYER,
+  normalizePlayerCardConfig,
+} from '@/lib/playerCardConfig';
 import {
   FIELD_TYPES,
   CONDITION_OPS_DATE,
@@ -192,6 +200,10 @@ const emptyForm = () => ({
   registration_limit: null,
   // Stored player serials (issue #91): first number assigned on approval.
   serial_starting_number: 1,
+  // Player-card template (issue #92): which template fields show on
+  // the LED-wall card and in the PDF export. Always normalized so the
+  // preview and the save send the full toggle set.
+  player_card_config: normalizePlayerCardConfig(null),
   registration_form_config: defaultRegistrationFormConfig(),
 });
 
@@ -269,6 +281,7 @@ const EventSettings = () => {
           has_registration_limit: !!data.has_registration_limit,
           registration_limit: data.registration_limit ?? null,
           serial_starting_number: data.serial_starting_number ?? 1,
+          player_card_config: normalizePlayerCardConfig(data.player_card_config),
           registration_form_config: resolveRegistrationFormConfig(data),
         });
       } catch (err) {
@@ -627,6 +640,7 @@ const EventSettings = () => {
             : null,
           serial_starting_number:
             parseInt(formData.serial_starting_number, 10) || 1,
+          player_card_config: normalizePlayerCardConfig(formData.player_card_config),
           registration_form_config: formConfig,
         },
         { headers: { Authorization: `Bearer ${token}` } }
@@ -1754,6 +1768,80 @@ const EventSettings = () => {
                   Players are numbered in approval order — 001, 002, 003…
                   Changing this only affects players approved afterwards.
                 </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Player card (issue #92) */}
+          <Card className="glass border-white/15" data-testid="player-card-settings">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-white">
+                <CreditCard className="h-5 w-5 text-red-300" />
+                Player card
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-xs text-white/50">
+                Choose which fields show on the player card. The same
+                card — and the same settings — appear on the LED wall /
+                display board and in the player-card PDF export.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {PLAYER_CARD_CONFIG_FIELDS.map((field) => (
+                  <div
+                    key={field.key}
+                    className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-white/5 px-4 py-2.5"
+                  >
+                    <div>
+                      <Label htmlFor={`player-card-${field.key}`} className="text-white/90">
+                        {field.label}
+                      </Label>
+                      <p className="text-[11px] text-white/40">{field.group}</p>
+                    </div>
+                    <Switch
+                      id={`player-card-${field.key}`}
+                      checked={!!formData.player_card_config?.[field.key]}
+                      onCheckedChange={(checked) =>
+                        setFormData({
+                          ...formData,
+                          player_card_config: normalizePlayerCardConfig({
+                            ...formData.player_card_config,
+                            [field.key]: checked,
+                          }),
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-white/50">
+                  Preview — sample player from the card template.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                  onClick={() =>
+                    setFormData({
+                      ...formData,
+                      player_card_config: normalizePlayerCardConfig(null),
+                    })
+                  }
+                >
+                  Show all fields
+                </Button>
+              </div>
+              <div className="mx-auto max-w-xl">
+                <PlayerCard
+                  player={SAMPLE_CARD_PLAYER}
+                  leagueName={formData.name || 'FASHION PREMIER LEAGUE'}
+                  categoryName={SAMPLE_CARD_PLAYER.category_name}
+                  currentBid={SAMPLE_CARD_CURRENT_BID}
+                  config={formData.player_card_config}
+                  photoSrc={null}
+                />
               </div>
             </CardContent>
           </Card>

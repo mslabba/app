@@ -50,6 +50,7 @@ def event_to_dict(e) -> dict[str, Any]:
             if getattr(e, "serial_starting_number", None)
             else 1
         ),
+        "player_card_config": getattr(e, "player_card_config", None),
     }
 
 

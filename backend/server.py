@@ -1008,6 +1008,10 @@ async def create_auction(event_data: EventCreate, current_user: dict = Depends(r
             'has_registration_limit': event_data.has_registration_limit,
             'registration_limit': event_data.registration_limit,
             'serial_starting_number': event_data.serial_starting_number or 1,
+            # Player-card template config (issue #92); None = never
+            # configured (frontend shows every field). Firestore stores
+            # the dict as-is; Postgres stores it in the JSONB column.
+            'player_card_config': event_data.player_card_config,
             'registration_form_config': (
                 event_data.registration_form_config.model_dump()
                 if event_data.registration_form_config
@@ -1123,6 +1127,11 @@ async def update_auction(event_id: str, event_data: EventCreate, current_user: d
         # clobber a configured start back to 1 (issue #91).
         if event_data.serial_starting_number is not None:
             fields['serial_starting_number'] = event_data.serial_starting_number
+        # Player-card template config (issue #92): same None-means-
+        # unchanged rule as serial_starting_number, so a settings save
+        # that omits the card config cannot clobber it.
+        if event_data.player_card_config is not None:
+            fields['player_card_config'] = event_data.player_card_config
         if event_data.registration_form_config is not None:
             fields['registration_form_config'] = event_data.registration_form_config.model_dump()
 

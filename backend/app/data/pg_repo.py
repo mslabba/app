@@ -181,6 +181,7 @@ def create_event(data: dict[str, Any]) -> dict[str, Any]:
             registration_limit=data.get("registration_limit"),
             registration_form_config=data.get("registration_form_config"),
             serial_starting_number=data.get("serial_starting_number") or 1,
+            player_card_config=data.get("player_card_config"),
         )
         s.add(e)
         s.commit()
