@@ -45,6 +45,15 @@ import {
 } from '@/components/ui/select';
 import { reauctionPlayers } from '@/lib/reauction';
 import { nextBidAmount, normalizeTiers } from '@/lib/bidIncrements';
+import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
+import {
+  applyBidToState,
+  applyEditToState,
+  applyUndoToState,
+  mergeServerState,
+  optimisticConfirmed,
+  overlayOptimisticBid,
+} from '@/lib/auctionStateOptimistic';
 import {
   RotateCcw,
   Play,
@@ -74,6 +83,10 @@ import PlayerSpinner from '@/components/PlayerSpinner';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const POLL_MS = 8000;
+// Slow safety refresh while the Firestore listener is live (state is pushed).
+const LIVE_SAFETY_MS = 30000;
+// Full pool refresh cadence in polling fallback mode (state polls every 8s).
+const FALLBACK_FULL_REFRESH_EVERY = 5;
 const MAX_SELECT_OPTIONS = 80;
 const WHEEL_LS_KEY = 'powerauction_enable_wheel';
 const WHEEL_MAX_PLAYERS = 40;
@@ -285,6 +298,16 @@ const AuctionControl = () => {
   tokenRef.current = token;
   busyRef.current = busy;
 
+  const availablePlayersRef = useRef([]);
+  availablePlayersRef.current = availablePlayers;
+  // Last optimistic bid not yet confirmed by the server — a stale poll
+  // response must not clobber it; it is overlaid until the server echoes it.
+  const optimisticBidRef = useRef(null);
+  // Serialises bid saves so rapid taps reach the server in click order.
+  const bidQueueRef = useRef(Promise.resolve());
+  // Guards refresh cycles so a slow backend cannot pile overlapping polls.
+  const refreshInFlightRef = useRef(false);
+
   const authHeaders = useCallback(
     () => ({ Authorization: `Bearer ${tokenRef.current}` }),
     []
@@ -293,14 +316,32 @@ const AuctionControl = () => {
   const defaultTimer = event?.rules?.timer_duration || 60;
 
   // —— data loaders (stable, minimal) ——
+  // Applies a server state (REST or Firestore snapshot) without clobbering
+  // an optimistic bid the server has not echoed yet.
+  const applyServerState = useCallback((serverState) => {
+    if (!serverState) return;
+    setAuctionState((prev) => {
+      let next = mergeServerState(prev, serverState);
+      const opt = optimisticBidRef.current;
+      if (opt && opt.playerId === next.current_player_id) {
+        if (optimisticConfirmed(next, opt)) {
+          optimisticBidRef.current = null;
+        } else {
+          next = overlayOptimisticBid(next, opt);
+        }
+      }
+      return shallowAuctionEqual(prev, next) ? prev : next;
+    });
+  }, []);
+
   const loadAuctionState = useCallback(async () => {
     if (!eventId || !tokenRef.current) return null;
     const { data } = await axios.get(`${API}/auction/state/${eventId}`, {
       headers: authHeaders(),
     });
-    setAuctionState((prev) => (shallowAuctionEqual(prev, data) ? prev : data));
+    applyServerState(data);
     return data;
-  }, [eventId, authHeaders]);
+  }, [eventId, authHeaders, applyServerState]);
 
   const loadCurrentPlayer = useCallback(
     async (playerId, allAvailable) => {
@@ -383,6 +424,8 @@ const AuctionControl = () => {
   // force:true — always refresh after an action (busy flag would otherwise skip)
   const refreshCore = useCallback(async ({ force = false } = {}) => {
     if (busyRef.current && !force) return;
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const [state, available] = await Promise.all([
         loadAuctionState(),
@@ -396,8 +439,28 @@ const AuctionControl = () => {
       }
     } catch (err) {
       console.error(err);
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, [loadAuctionState, loadAvailablePlayers, loadTeams, loadCurrentPlayer]);
+
+  // Light state-only refresh for the polling loop — players/teams load on
+  // mount and after operator actions, not on every tick.
+  const refreshStateOnly = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    try {
+      const state = await loadAuctionState();
+      await loadCurrentPlayer(state?.current_player_id, availablePlayersRef.current);
+      if (state?.current_team_id) {
+        setSelectedTeamId((prev) => prev || state.current_team_id);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      refreshInFlightRef.current = false;
+    }
+  }, [loadAuctionState, loadCurrentPlayer]);
 
   // Initial boot
   useEffect(() => {
@@ -435,17 +498,57 @@ const AuctionControl = () => {
     };
   }, [eventId, token, authLoading, currentUser, authHeaders, loadAuctionState, loadAvailablePlayers, loadTeams, loadCurrentPlayer]);
 
-  // Light polling — auction state + available players only (skip when tab hidden / busy)
+  // Live Firestore listener — the auction_state doc is pushed on every bid,
+  // so all open screens update instantly. Falls back to polling when the
+  // listener cannot attach (e.g. Firestore rules deny the read).
+  const handleLiveState = useCallback((docState) => {
+    applyServerState(docState);
+    loadCurrentPlayer(docState.current_player_id, availablePlayersRef.current);
+    if (docState.current_team_id) {
+      setSelectedTeamId((prev) => prev || docState.current_team_id);
+    }
+  }, [applyServerState, loadCurrentPlayer]);
+
+  const liveSync = useAuctionStateListener(eventId, {
+    enabled: Boolean(token && currentUser && !authLoading),
+    onState: handleLiveState,
+  });
+
+  // Polling — light state-only ticks while the listener is down, with a full
+  // pool refresh every few ticks; a slow safety refresh while it is live.
+  // The in-flight guard stops cycles piling up on a slow backend.
   const refreshCoreRef = useRef(refreshCore);
   refreshCoreRef.current = refreshCore;
+  const refreshStateOnlyRef = useRef(refreshStateOnly);
+  refreshStateOnlyRef.current = refreshStateOnly;
   useEffect(() => {
     if (!eventId || !token || authLoading || !currentUser) return undefined;
+    if (liveSync) {
+      const id = setInterval(() => {
+        if (document.hidden) return;
+        refreshCoreRef.current({ force: true });
+      }, LIVE_SAFETY_MS);
+      const onVisible = () => {
+        if (!document.hidden) refreshCoreRef.current({ force: true });
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => {
+        clearInterval(id);
+        document.removeEventListener('visibilitychange', onVisible);
+      };
+    }
+    let ticks = 0;
     const id = setInterval(() => {
       if (document.hidden || busyRef.current) return;
-      refreshCoreRef.current();
+      ticks += 1;
+      if (ticks % FALLBACK_FULL_REFRESH_EVERY === 0) {
+        refreshCoreRef.current({ force: true });
+      } else {
+        refreshStateOnlyRef.current();
+      }
     }, POLL_MS);
     return () => clearInterval(id);
-  }, [eventId, token, authLoading, currentUser]);
+  }, [eventId, token, authLoading, currentUser, liveSync]);
 
   const timerPubRef = useRef({ active: null, seconds: null });
   const bootLoadingRef = useRef(true);
@@ -784,113 +887,193 @@ const AuctionControl = () => {
     });
   };
 
-  const recordBid = () =>
-    withBusy(async () => {
-      if (!currentPlayer) {
-        toast.error('No player on the block');
-        return;
-      }
-      if (!selectedTeamId) {
-        toast.error('Select the bidding team');
-        return;
-      }
-      const amount = parseInt(salePrice, 10);
-      if (!amount || amount <= 0) {
-        toast.error('Enter a bid amount');
-        return;
-      }
-      const minBid = (auctionState?.current_bid || currentPlayer.base_price || 0) + 0;
-      // Must be strictly higher than current bid if one exists
-      if (auctionState?.current_bid != null && amount <= auctionState.current_bid) {
-        toast.error(`Bid must be higher than ${money(auctionState.current_bid)}`);
-        return;
-      }
-      if (amount < (currentPlayer.base_price || 0)) {
-        toast.error(`Bid must be at least base price ${money(currentPlayer.base_price)}`);
-        return;
-      }
-      await axios.post(
-        `${API}/bids/organizer-place`,
-        {
-          player_id: currentPlayer.id,
-          event_id: eventId,
-          team_id: selectedTeamId,
-          amount,
-        },
-        { headers: authHeaders() }
-      );
-      const teamName = teams.find((t) => t.id === selectedTeamId)?.name || 'Team';
-      toast.success(`Bid recorded: ${teamName} · ${money(amount)}`);
-      // Reset timer locally for next call window
-      setTimerSeconds(defaultTimer);
-      setTimerActive(true);
-      await refreshCore({ force: true });
-    }, 'Failed to record bid');
+  // Fire a bid mutation in the background, in click order. The UI already
+  // shows the optimistic result; on success we re-read the server state to
+  // confirm, on failure we toast and reload server truth (reverting).
+  const saveBidInBackground = useCallback((request, { optimisticId, revertMessage } = {}) => {
+    const run = bidQueueRef.current.then(request, request);
+    bidQueueRef.current = run.catch(() => {});
+    run
+      .then(() => {
+        loadAuctionState().catch(() => {});
+      })
+      .catch((e) => {
+        if (optimisticId && optimisticBidRef.current?.id === optimisticId) {
+          optimisticBidRef.current = null;
+        }
+        toast.error(
+          e.response?.data?.detail || revertMessage || 'Bid did not save — refreshing'
+        );
+        refreshCore({ force: true });
+      });
+  }, [loadAuctionState, refreshCore]);
+
+  const recordBid = () => {
+    if (!currentPlayer) {
+      toast.error('No player on the block');
+      return;
+    }
+    if (!selectedTeamId) {
+      toast.error('Select the bidding team');
+      return;
+    }
+    const amount = parseInt(salePrice, 10);
+    if (!amount || amount <= 0) {
+      toast.error('Enter a bid amount');
+      return;
+    }
+    // Must be strictly higher than current bid if one exists
+    if (auctionState?.current_bid != null && amount <= auctionState.current_bid) {
+      toast.error(`Bid must be higher than ${money(auctionState.current_bid)}`);
+      return;
+    }
+    if (amount < (currentPlayer.base_price || 0)) {
+      toast.error(`Bid must be at least base price ${money(currentPlayer.base_price)}`);
+      return;
+    }
+    const teamName = teams.find((t) => t.id === selectedTeamId)?.name || 'Team';
+    const entry = {
+      id: `optimistic-${Date.now()}-${selectedTeamId}`,
+      player_id: currentPlayer.id,
+      event_id: eventId,
+      team_id: selectedTeamId,
+      team_name: teamName,
+      amount,
+      timestamp: new Date().toISOString(),
+      pending: true,
+    };
+    // Show the bid immediately — the save happens in the background.
+    optimisticBidRef.current = {
+      id: entry.id,
+      playerId: currentPlayer.id,
+      eventId,
+      teamId: selectedTeamId,
+      teamName,
+      amount,
+      timestamp: entry.timestamp,
+    };
+    setAuctionState((prev) => applyBidToState(prev, entry));
+    setSalePrice(String(amount));
+    setTimerSeconds(defaultTimer);
+    setTimerActive(true);
+    saveBidInBackground(
+      () =>
+        axios.post(
+          `${API}/bids/organizer-place`,
+          {
+            player_id: currentPlayer.id,
+            event_id: eventId,
+            team_id: selectedTeamId,
+            amount,
+          },
+          { headers: authHeaders() }
+        ),
+      { optimisticId: entry.id, revertMessage: 'Failed to record bid' }
+    );
+  };
 
   // Operator bidding (issue #94): tap a team logo to place the next bid
   // at the rule amount. No amount is sent — the server computes it from
   // the event's increment tiers, so a stale panel can never misprice a bid.
-  const placeRuleBid = (teamId) =>
-    withBusy(async () => {
-      if (!currentPlayer) {
-        toast.error('No player on the block');
-        return;
-      }
-      if (nextBid == null) {
-        toast.error('Next bid amount is not available');
-        return;
-      }
-      await axios.post(
-        `${API}/bids/organizer-place`,
-        { player_id: currentPlayer.id, event_id: eventId, team_id: teamId },
-        { headers: authHeaders() }
-      );
-      const teamName = teams.find((t) => t.id === teamId)?.name || 'Team';
-      toast.success(`Bid recorded: ${teamName} · ${money(nextBid)}`);
-      setTimerSeconds(defaultTimer);
-      setTimerActive(true);
-      await refreshCore({ force: true });
-    }, 'Failed to record bid');
+  // The bid shows instantly; the POST runs in the background.
+  const placeRuleBid = (teamId) => {
+    if (!currentPlayer) {
+      toast.error('No player on the block');
+      return;
+    }
+    if (nextBid == null) {
+      toast.error('Next bid amount is not available');
+      return;
+    }
+    const teamName = teams.find((t) => t.id === teamId)?.name || 'Team';
+    const amount = nextBid;
+    const entry = {
+      id: `optimistic-${Date.now()}-${teamId}`,
+      player_id: currentPlayer.id,
+      event_id: eventId,
+      team_id: teamId,
+      team_name: teamName,
+      amount,
+      timestamp: new Date().toISOString(),
+      pending: true,
+    };
+    optimisticBidRef.current = {
+      id: entry.id,
+      playerId: currentPlayer.id,
+      eventId,
+      teamId,
+      teamName,
+      amount,
+      timestamp: entry.timestamp,
+    };
+    setAuctionState((prev) => applyBidToState(prev, entry));
+    setSelectedTeamId(teamId);
+    setSalePrice(String(amount));
+    setTimerSeconds(defaultTimer);
+    setTimerActive(true);
+    saveBidInBackground(
+      () =>
+        axios.post(
+          `${API}/bids/organizer-place`,
+          { player_id: currentPlayer.id, event_id: eventId, team_id: teamId },
+          { headers: authHeaders() }
+        ),
+      { optimisticId: entry.id, revertMessage: 'Failed to record bid' }
+    );
+  };
 
-  const undoLastBid = () =>
-    withBusy(async () => {
-      if (!currentPlayer || recentBids.length === 0) {
-        toast.error('No bid to undo');
-        return;
-      }
-      const { data } = await axios.post(
-        `${API}/bids/undo-last`,
-        { player_id: currentPlayer.id, event_id: eventId },
-        { headers: authHeaders() }
-      );
-      const undone = data?.undone_bid;
-      toast.success(
-        undone
-          ? `Undid ${undone.team_name || 'bid'} · ${money(undone.amount)}`
-          : 'Last bid undone'
-      );
-      setEditAmount(null);
-      await refreshCore({ force: true });
-    }, 'Failed to undo bid');
+  const undoLastBid = () => {
+    if (!currentPlayer || recentBids.length === 0) {
+      toast.error('No bid to undo');
+      return;
+    }
+    setAuctionState((prev) => applyUndoToState(prev, currentPlayer.id));
+    setEditAmount(null);
+    // The undone bid is gone locally even if its save was still queued —
+    // the undo runs after it in the queue, so the server undoes the same bid.
+    if (optimisticBidRef.current?.playerId === currentPlayer.id) {
+      optimisticBidRef.current = null;
+    }
+    saveBidInBackground(
+      () =>
+        axios.post(
+          `${API}/bids/undo-last`,
+          { player_id: currentPlayer.id, event_id: eventId },
+          { headers: authHeaders() }
+        ),
+      { revertMessage: 'Failed to undo bid' }
+    );
+  };
 
-  const saveEditedBid = () =>
-    withBusy(async () => {
-      if (!currentPlayer || recentBids.length === 0) return;
-      const latest = recentBids[0];
-      const amount = parseInt(editAmount, 10);
-      if (!amount || amount <= 0) {
-        toast.error('Enter a bid amount');
-        return;
-      }
-      await axios.post(
-        `${API}/bids/${latest.id}/edit`,
-        { player_id: currentPlayer.id, event_id: eventId, amount },
-        { headers: authHeaders() }
-      );
-      toast.success(`Bid corrected to ${money(amount)}`);
-      setEditAmount(null);
-      await refreshCore({ force: true });
-    }, 'Failed to edit bid');
+  const saveEditedBid = () => {
+    if (!currentPlayer || recentBids.length === 0) return;
+    const latest = recentBids[0];
+    const amount = parseInt(editAmount, 10);
+    if (!amount || amount <= 0) {
+      toast.error('Enter a bid amount');
+      return;
+    }
+    setAuctionState((prev) => applyEditToState(prev, currentPlayer.id, amount));
+    setEditAmount(null);
+    saveBidInBackground(
+      async () => {
+        // The latest bid may still carry a client-side id (tapped moments
+        // ago) — re-read the server state in the queue to get its real id.
+        const state = await loadAuctionState();
+        const history = state?.bid_history || [];
+        const latestServer = [...history]
+          .reverse()
+          .find((b) => b?.player_id === currentPlayer.id);
+        const bidId = latestServer?.id || latest.id;
+        await axios.post(
+          `${API}/bids/${bidId}/edit`,
+          { player_id: currentPlayer.id, event_id: eventId, amount },
+          { headers: authHeaders() }
+        );
+      },
+      { revertMessage: 'Failed to edit bid' }
+    );
+  };
 
   const sellPlayer = () =>
     withBusy(async () => {
