@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
-import { Trophy, Target } from 'lucide-react';
+import { Trophy } from 'lucide-react';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
 import { formatSerialLabel } from '@/utils/serialNumber';
 import { formatTimer, useBoardCountdown } from '@/lib/auctionTimer';
@@ -34,7 +34,6 @@ const AuctionDisplay = () => {
   const [auctionState, setAuctionState] = useState(null);
   const [currentPlayer, setCurrentPlayer] = useState(null);
   const [categories, setCategories] = useState([]);
-  const [teamsSafeBidSummary, setTeamsSafeBidSummary] = useState(null);
   const [teamLogos, setTeamLogos] = useState({});
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const [soldFlash, setSoldFlash] = useState(null);
@@ -119,15 +118,6 @@ const AuctionDisplay = () => {
           setCurrentPlayer(null);
         }
 
-        try {
-          const safeBidResponse = await axios.get(
-            `${API}/auctions/${eventId}/teams-safe-bid-summary`
-          );
-          if (!cancelled) setTeamsSafeBidSummary(safeBidResponse.data);
-        } catch {
-          // optional
-        }
-
         if (state.current_bid != null) {
           prevBidRef.current = {
             bid: state.current_bid,
@@ -200,7 +190,6 @@ const AuctionDisplay = () => {
     ? [...auctionState.bid_history].slice(-2).reverse()
     : [];
 
-  const teams = teamsSafeBidSummary?.teams || [];
   const spin = auctionState?.spin;
   // Latch spin so 1.5s polling does not remount/restart the wheel
   const latchedSpinRef = useRef(null);
@@ -265,9 +254,9 @@ const AuctionDisplay = () => {
           />
         )}
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-12 lg:gap-4">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden">
           {/* Main player panel */}
-          <div className="flex min-h-0 flex-col overflow-hidden lg:col-span-8">
+          <div className="flex min-h-0 flex-col overflow-hidden">
             {currentPlayer && auctionState ? (
               <div
                 key={currentPlayer.id || currentPlayer.name}
@@ -367,70 +356,6 @@ const AuctionDisplay = () => {
                 <p className="mt-1 text-sm text-white/45">Waiting for the next player…</p>
               </div>
             )}
-          </div>
-
-          {/* Teams sidebar — no page scroll; internal scroll only if many teams */}
-          <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/15 bg-black/30 p-3 lg:col-span-4">
-            <h3 className="mb-2 flex shrink-0 items-center text-sm font-semibold text-white">
-              <Target className="mr-1.5 h-4 w-4 text-red-300" />
-              Team capacity
-            </h3>
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pr-0.5">
-              {teams.map((team) => (
-                <div
-                  key={team.team_id}
-                  className={cn(
-                    'rounded-lg border p-2',
-                    team.risk_level === 'low' && 'border-emerald-500/40 bg-emerald-500/10',
-                    team.risk_level === 'medium' && 'border-amber-500/40 bg-amber-500/10',
-                    team.risk_level === 'high' && 'border-red-500/40 bg-red-500/10',
-                    !team.risk_level && 'border-white/10 bg-white/5'
-                  )}
-                >
-                  <div className="mb-0.5 flex justify-between gap-2">
-                    <h4 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white">
-                      {(convertGoogleDriveUrl(team.logo_url) || logoFor(team.team_id, team.team_name)) ? (
-                        <img
-                          src={convertGoogleDriveUrl(team.logo_url) || logoFor(team.team_id, team.team_name)}
-                          alt=""
-                          className="h-6 w-6 shrink-0 rounded-full bg-white object-contain p-0.5"
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      ) : (
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-[10px] font-black">
-                          {(team.team_name || '?').charAt(0)}
-                        </span>
-                      )}
-                      <span className="truncate">{team.team_name}</span>
-                    </h4>
-                    <span className="shrink-0 text-[10px] text-white/45">
-                      {team.risk_level || ''}
-                    </span>
-                  </div>
-                  <div className="space-y-0.5 text-[11px] text-white/70">
-                    <div className="flex justify-between">
-                      <span>Safe bid</span>
-                      <span className="font-bold text-sky-300">
-                        {formatCurrency(
-                          team.max_safe_bid_with_buffer ?? team.max_safe_bid
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Remaining</span>
-                      <span>
-                        {formatCurrency(team.remaining_budget ?? team.remaining)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-              {!teams.length && (
-                <p className="py-6 text-center text-xs text-white/40">No team data yet</p>
-              )}
-            </div>
           </div>
         </div>
       </div>
