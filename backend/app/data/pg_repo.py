@@ -1084,6 +1084,101 @@ def place_bid_atomic(
         return bid_to_dict(bid)
 
 
+def _latest_bids_for_player(s, *, event_id: str, player_id: str):
+    """Bids for one lot, newest first (ties broken by id for stability)."""
+    return s.scalars(
+        select(Bid)
+        .where(Bid.event_id == event_id, Bid.player_id == player_id)
+        .order_by(Bid.created_at.desc().nullslast(), Bid.id.desc())
+    ).all()
+
+
+def undo_last_bid_atomic(event_id: str, player_id: str) -> dict[str, Any]:
+    """Revert the latest bid for a lot (issue #94 operator undo).
+
+    Deletes the latest bid row and restores the auction state to the
+    previous bid (or clears current bid/team when none remains).
+    Raises ValueError when there is no bid to undo or no auction state.
+    """
+    with _session() as s:
+        state = s.execute(
+            select(AuctionState).where(AuctionState.event_id == event_id).with_for_update()
+        ).scalar_one_or_none()
+        if not state:
+            raise ValueError("Auction not started")
+        bids = _latest_bids_for_player(s, event_id=event_id, player_id=player_id)
+        if not bids:
+            raise ValueError("No bids to undo for this player")
+        undone = bids[0]
+        s.delete(undone)
+        previous = bids[1] if len(bids) > 1 else None
+        if previous:
+            state.current_bid = previous.amount
+            state.current_team_id = previous.team_id
+            state.current_team_name = previous.team_name
+            state.timer_started_at = previous.created_at
+        else:
+            state.current_bid = None
+            state.current_team_id = None
+            state.current_team_name = None
+            state.timer_started_at = None
+        s.commit()
+        return {
+            "undone_bid": bid_to_dict(undone),
+            "current_bid": state.current_bid,
+            "current_team_id": state.current_team_id,
+            "current_team_name": state.current_team_name,
+        }
+
+
+def edit_last_bid_atomic(
+    event_id: str, player_id: str, bid_id: str, new_amount: int
+) -> dict[str, Any]:
+    """Correct the amount of the latest bid for a lot (issue #94 manual edit).
+
+    Only the latest bid for the player may be edited, and the new amount
+    must stay above the previous bid (or at/above the player's base price
+    when it is the only bid) and within the bidding team's remaining
+    budget. Raises ValueError otherwise.
+    """
+    with _session() as s:
+        state = s.execute(
+            select(AuctionState).where(AuctionState.event_id == event_id).with_for_update()
+        ).scalar_one_or_none()
+        if not state:
+            raise ValueError("Auction not started")
+        bids = _latest_bids_for_player(s, event_id=event_id, player_id=player_id)
+        if not bids:
+            raise ValueError("No bids to edit for this player")
+        latest = bids[0]
+        if latest.id != bid_id:
+            raise ValueError("Only the latest bid for this player can be edited")
+        if int(new_amount) <= 0:
+            raise ValueError("Bid amount must be a positive integer")
+        previous = bids[1] if len(bids) > 1 else None
+        if previous:
+            if int(new_amount) <= previous.amount:
+                raise ValueError("Edited bid must be higher than the previous bid")
+        else:
+            player = s.get(Player, player_id)
+            base_price = (player.base_price or 0) if player else 0
+            if int(new_amount) < base_price:
+                raise ValueError("Edited bid must be at least the player's base price")
+        team = s.execute(
+            select(Team).where(Team.id == latest.team_id).with_for_update()
+        ).scalar_one_or_none()
+        if not team:
+            raise ValueError("Team not found")
+        if team.remaining < int(new_amount):
+            raise ValueError("Insufficient team budget")
+        latest.amount = int(new_amount)
+        state.current_bid = int(new_amount)
+        state.current_team_id = latest.team_id
+        state.current_team_name = latest.team_name
+        s.commit()
+        return bid_to_dict(latest)
+
+
 def sell_player_atomic(
     *,
     player_id: str,

@@ -42,6 +42,7 @@ from app.vouchers import (
     validate_voucher,
     validate_voucher_definition,
 )
+from utils.bid_increments import next_bid_amount, normalize_tiers
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -5011,11 +5012,102 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
 # ============= BIDDING ROUTES =============
 
 class OrganizerBidCreate(BaseModel):
-    """Organizer records a bid call for a team during live control."""
+    """Organizer records a bid call for a team during live control.
+
+    ``amount`` is optional: when omitted the server computes the next bid
+    from the event's increment rules (issue #94) — base price for the
+    opening call, then current bid + the tier increment. An explicit
+    amount is the operator's manual override.
+    """
     player_id: str
     event_id: str
     team_id: str
+    amount: Optional[int] = None
+
+
+class OperatorBidUndo(BaseModel):
+    """Revert the latest bid for a lot (issue #94)."""
+    player_id: str
+    event_id: str
+
+
+class OperatorBidEdit(BaseModel):
+    """Correct the amount of the latest bid for a lot (issue #94)."""
+    player_id: str
+    event_id: str
     amount: int
+
+
+def _operator_bid_context(event_id: str, player_id: str) -> dict:
+    """Load what the increment engine needs: event tiers, player base
+    price and the lot's current bid. Works on both backends."""
+    if _USE_POSTGRES and _pg:
+        event_data = _pg.get_event(event_id)
+        if not event_data:
+            raise HTTPException(status_code=404, detail="Event not found")
+        player_data = _pg.get_player(player_id)
+        if not player_data:
+            raise HTTPException(status_code=404, detail="Player not found")
+        state = _pg.get_auction_state(event_id) or {}
+        tiers = normalize_tiers((event_data.get('rules') or {}).get('bid_increment_tiers'))
+        return {
+            'tiers': tiers,
+            'base_price': player_data.get('base_price') or 0,
+            'current_bid': state.get('current_bid'),
+            'current_team_id': state.get('current_team_id'),
+            'current_team_name': state.get('current_team_name'),
+        }
+    if not db:
+        raise HTTPException(status_code=503, detail="Database not available")
+    event_doc = db.collection('events').document(event_id).get()
+    if not event_doc.exists:
+        raise HTTPException(status_code=404, detail="Event not found")
+    player_doc = db.collection('players').document(player_id).get()
+    if not player_doc.exists:
+        raise HTTPException(status_code=404, detail="Player not found")
+    state_doc = db.collection('auction_state').document(f"auction_{event_id}").get()
+    state = state_doc.to_dict() if state_doc.exists else {}
+    tiers = normalize_tiers((event_doc.to_dict().get('rules') or {}).get('bid_increment_tiers'))
+    return {
+        'tiers': tiers,
+        'base_price': player_doc.to_dict().get('base_price') or 0,
+        'current_bid': state.get('current_bid'),
+        'current_team_id': state.get('current_team_id'),
+        'current_team_name': state.get('current_team_name'),
+    }
+
+
+@api_router.get("/auction/{event_id}/next-bid")
+async def get_next_bid(
+    event_id: str,
+    player_id: str,
+    current_user: dict = Depends(require_event_organizer),
+):
+    """Next operator bid for a lot under the event's increment rules
+    (issue #94): the base price when no bid yet, else current bid +
+    the tier increment. The organizer panel shows this amount on the
+    team grid before the operator taps a logo."""
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view bids for events you created",
+            )
+        ctx = _operator_bid_context(event_id, player_id)
+        return {
+            'event_id': event_id,
+            'player_id': player_id,
+            'current_bid': ctx['current_bid'],
+            'current_team_id': ctx['current_team_id'],
+            'current_team_name': ctx['current_team_name'],
+            'base_price': ctx['base_price'],
+            'next_amount': next_bid_amount(ctx['current_bid'], ctx['base_price'], ctx['tiers']),
+            'tiers': ctx['tiers'],
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @api_router.post("/bids/organizer-place", response_model=Bid)
@@ -5029,6 +5121,13 @@ async def organizer_place_bid(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You can only record bids for events you created",
+            )
+        # No explicit amount: bid the rule amount (issue #94). The panel
+        # sends no amount when the operator taps a team logo.
+        if bid_data.amount is None:
+            ctx = _operator_bid_context(bid_data.event_id, bid_data.player_id)
+            bid_data.amount = next_bid_amount(
+                ctx['current_bid'], ctx['base_price'], ctx['tiers']
             )
         if _USE_POSTGRES and _pg:
             team_data = _pg.get_team(bid_data.team_id)
@@ -5094,6 +5193,152 @@ async def organizer_place_bid(
             'bid_history': history[-50:],
         })
         return Bid(**bid_doc)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/bids/undo-last")
+async def undo_last_operator_bid(
+    undo_data: OperatorBidUndo,
+    current_user: dict = Depends(require_event_organizer),
+):
+    """Revert the latest bid for a lot (issue #94 undo).
+
+    Removes the last bid call and restores the auction state — the same
+    state the organizer and public boards read — to the previous bid,
+    or clears the current bid/team when no bids remain.
+    """
+    try:
+        if not await check_event_ownership(undo_data.event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only undo bids for events you created",
+            )
+        if _USE_POSTGRES and _pg:
+            try:
+                return _pg.undo_last_bid_atomic(undo_data.event_id, undo_data.player_id)
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+        state_id = f"auction_{undo_data.event_id}"
+        state_ref = db.collection('auction_state').document(state_id)
+        state_doc = state_ref.get()
+        if not state_doc.exists:
+            raise HTTPException(status_code=400, detail="Auction not started")
+        state = state_doc.to_dict()
+        history = list(state.get('bid_history') or [])
+        player_bids = [b for b in history if b.get('player_id') == undo_data.player_id]
+        if not player_bids:
+            raise HTTPException(status_code=400, detail="No bids to undo for this player")
+        undone = player_bids[-1]
+        undone_idx = max(
+            i for i, b in enumerate(history)
+            if b.get('player_id') == undo_data.player_id
+        )
+        del history[undone_idx]
+        db.collection('bids').document(undone['id']).delete()
+        remaining = [b for b in history if b.get('player_id') == undo_data.player_id]
+        previous = remaining[-1] if remaining else None
+        state_ref.update({
+            'current_bid': previous['amount'] if previous else None,
+            'current_team_id': previous['team_id'] if previous else None,
+            'current_team_name': previous.get('team_name') if previous else None,
+            'timer_started_at': previous.get('timestamp') if previous else None,
+            'bid_history': history[-50:],
+        })
+        return {
+            'undone_bid': undone,
+            'current_bid': previous['amount'] if previous else None,
+            'current_team_id': previous['team_id'] if previous else None,
+            'current_team_name': previous.get('team_name') if previous else None,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/bids/{bid_id}/edit", response_model=Bid)
+async def edit_operator_bid(
+    bid_id: str,
+    edit_data: OperatorBidEdit,
+    current_user: dict = Depends(require_event_organizer),
+):
+    """Correct the amount of the latest bid for a lot (issue #94 manual
+    edit — e.g. the operator tapped the wrong amount). Only the latest
+    bid for the player may be edited; the new amount must stay above
+    the previous bid (or at/above base price when it is the only bid)
+    and within the bidding team's remaining budget. Updates the same
+    auction state the boards display."""
+    try:
+        if not await check_event_ownership(edit_data.event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only edit bids for events you created",
+            )
+        if edit_data.amount is None or int(edit_data.amount) <= 0:
+            raise HTTPException(status_code=400, detail="Bid amount must be a positive integer")
+        if _USE_POSTGRES and _pg:
+            try:
+                bid = _pg.edit_last_bid_atomic(
+                    edit_data.event_id, edit_data.player_id, bid_id, int(edit_data.amount)
+                )
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+            return Bid(**bid)
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+        state_id = f"auction_{edit_data.event_id}"
+        state_ref = db.collection('auction_state').document(state_id)
+        state_doc = state_ref.get()
+        if not state_doc.exists:
+            raise HTTPException(status_code=400, detail="Auction not started")
+        state = state_doc.to_dict()
+        history = list(state.get('bid_history') or [])
+        player_bids = [b for b in history if b.get('player_id') == edit_data.player_id]
+        if not player_bids:
+            raise HTTPException(status_code=400, detail="No bids to edit for this player")
+        latest = player_bids[-1]
+        if latest.get('id') != bid_id:
+            raise HTTPException(
+                status_code=400, detail="Only the latest bid for this player can be edited"
+            )
+        previous = player_bids[-2] if len(player_bids) > 1 else None
+        if previous:
+            if int(edit_data.amount) <= previous['amount']:
+                raise HTTPException(
+                    status_code=400, detail="Edited bid must be higher than the previous bid"
+                )
+        else:
+            player_doc = db.collection('players').document(edit_data.player_id).get()
+            base_price = player_doc.to_dict().get('base_price') or 0 if player_doc.exists else 0
+            if int(edit_data.amount) < base_price:
+                raise HTTPException(
+                    status_code=400, detail="Edited bid must be at least the player's base price"
+                )
+        team_doc = db.collection('teams').document(latest['team_id']).get()
+        if not team_doc.exists:
+            raise HTTPException(status_code=404, detail="Team not found")
+        remaining = team_doc.to_dict().get('remaining', 0)
+        if remaining < int(edit_data.amount):
+            raise HTTPException(status_code=400, detail="Insufficient team budget")
+        updated = dict(latest, amount=int(edit_data.amount))
+        latest_idx = max(
+            i for i, b in enumerate(history)
+            if b.get('player_id') == edit_data.player_id
+        )
+        history[latest_idx] = updated
+        db.collection('bids').document(bid_id).update({'amount': int(edit_data.amount)})
+        state_ref.update({
+            'current_bid': int(edit_data.amount),
+            'current_team_id': latest['team_id'],
+            'current_team_name': latest.get('team_name'),
+            'bid_history': history[-50:],
+        })
+        return Bid(**updated)
     except HTTPException:
         raise
     except Exception as e:

@@ -5,6 +5,8 @@
  *  - Start / pause auction
  *  - Pick next player (search / category / random) among AVAILABLE only
  *  - Sell to team or mark unsold
+ *  - Operator bidding (issue #94): tap a team logo to bid at the rule
+ *    amount, undo the last bid, correct the latest bid amount
  *  - Local countdown timer
  *  - Compact team budgets for sale selection
  *  - Recent bid history from auction state
@@ -42,6 +44,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { reauctionPlayers } from '@/lib/reauction';
+import { nextBidAmount, normalizeTiers } from '@/lib/bidIncrements';
 import {
   RotateCcw,
   Play,
@@ -60,6 +63,7 @@ import {
   UserPlus,
   Settings,
   TrendingUp,
+  Pencil,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/lib/AuthContext';
@@ -137,7 +141,7 @@ const CountdownTimer = memo(function CountdownTimer({
   );
 });
 
-/** Compact team chip for sell selection. */
+/** Compact team chip — tap to place the next operator bid (issue #94). */
 const TeamChip = memo(function TeamChip({ team, selected, disabled, onSelect }) {
   return (
     <button
@@ -230,6 +234,8 @@ const AuctionControl = () => {
   const [selectedPlayerId, setSelectedPlayerId] = useState('');
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [salePrice, setSalePrice] = useState('');
+  // Manual edit of the latest bid amount (issue #94): null when not editing.
+  const [editAmount, setEditAmount] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
 
@@ -536,6 +542,27 @@ const AuctionControl = () => {
     return h.slice(-8).reverse();
   }, [auctionState?.bid_history]);
 
+  // Operator bidding (issue #94): increment ladder from the event rules
+  // (default +5k < 50k, +10k < 100k, +20k above) and the next amount for
+  // the lot on the block. The server recomputes this authoritatively
+  // when a logo tap posts a bid with no amount.
+  const incrementTiers = useMemo(
+    () => normalizeTiers(event?.rules?.bid_increment_tiers),
+    [event?.rules?.bid_increment_tiers]
+  );
+  const nextBid = useMemo(() => {
+    if (!currentPlayer) return null;
+    try {
+      return nextBidAmount(
+        auctionState?.current_bid,
+        currentPlayer.base_price,
+        incrementTiers
+      );
+    } catch {
+      return null;
+    }
+  }, [auctionState?.current_bid, currentPlayer, incrementTiers]);
+
   const meta = statusMeta(auctionState?.status);
 
   // —— actions ——
@@ -799,6 +826,71 @@ const AuctionControl = () => {
       setTimerActive(true);
       await refreshCore({ force: true });
     }, 'Failed to record bid');
+
+  // Operator bidding (issue #94): tap a team logo to place the next bid
+  // at the rule amount. No amount is sent — the server computes it from
+  // the event's increment tiers, so a stale panel can never misprice a bid.
+  const placeRuleBid = (teamId) =>
+    withBusy(async () => {
+      if (!currentPlayer) {
+        toast.error('No player on the block');
+        return;
+      }
+      if (nextBid == null) {
+        toast.error('Next bid amount is not available');
+        return;
+      }
+      await axios.post(
+        `${API}/bids/organizer-place`,
+        { player_id: currentPlayer.id, event_id: eventId, team_id: teamId },
+        { headers: authHeaders() }
+      );
+      const teamName = teams.find((t) => t.id === teamId)?.name || 'Team';
+      toast.success(`Bid recorded: ${teamName} · ${money(nextBid)}`);
+      setTimerSeconds(defaultTimer);
+      setTimerActive(true);
+      await refreshCore({ force: true });
+    }, 'Failed to record bid');
+
+  const undoLastBid = () =>
+    withBusy(async () => {
+      if (!currentPlayer || recentBids.length === 0) {
+        toast.error('No bid to undo');
+        return;
+      }
+      const { data } = await axios.post(
+        `${API}/bids/undo-last`,
+        { player_id: currentPlayer.id, event_id: eventId },
+        { headers: authHeaders() }
+      );
+      const undone = data?.undone_bid;
+      toast.success(
+        undone
+          ? `Undid ${undone.team_name || 'bid'} · ${money(undone.amount)}`
+          : 'Last bid undone'
+      );
+      setEditAmount(null);
+      await refreshCore({ force: true });
+    }, 'Failed to undo bid');
+
+  const saveEditedBid = () =>
+    withBusy(async () => {
+      if (!currentPlayer || recentBids.length === 0) return;
+      const latest = recentBids[0];
+      const amount = parseInt(editAmount, 10);
+      if (!amount || amount <= 0) {
+        toast.error('Enter a bid amount');
+        return;
+      }
+      await axios.post(
+        `${API}/bids/${latest.id}/edit`,
+        { player_id: currentPlayer.id, event_id: eventId, amount },
+        { headers: authHeaders() }
+      );
+      toast.success(`Bid corrected to ${money(amount)}`);
+      setEditAmount(null);
+      await refreshCore({ force: true });
+    }, 'Failed to edit bid');
 
   const sellPlayer = () =>
     withBusy(async () => {
@@ -1235,29 +1327,43 @@ const AuctionControl = () => {
               </CardContent>
             </Card>
 
-            {/* Team grid for quick pick */}
+            {/* Operator bidding — tap a logo to bid (issue #94) */}
             <Card className="glass border-white/15">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base text-white">Teams · remaining budget</CardTitle>
+                <CardTitle className="text-base text-white">
+                  Operator bidding
+                  {nextBid != null && (
+                    <span className="ml-2 text-sm font-semibold text-emerald-300">
+                      · next bid {money(nextBid)}
+                    </span>
+                  )}
+                </CardTitle>
                 <p className="text-xs text-white/45">
-                  Tap a team to sell to. Full budgets and squads live under Teams.
+                  Tap a team&apos;s logo to place the next bid at the rule amount
+                  (base {currentPlayer ? money(currentPlayer.base_price) : '—'} first,
+                  then +5k until 50k, +10k until 100k, +20k after — or as set in
+                  Event settings). The highlighted team holds the current bid.
+                  Team selection for a sale still uses the Team dropdown above.
                 </p>
               </CardHeader>
               <CardContent>
                 {teams.length === 0 ? (
                   <p className="text-sm text-white/50">No teams yet.</p>
+                ) : !currentPlayer ? (
+                  <p className="text-sm text-white/50">
+                    Put a player on the block to start operator bidding.
+                  </p>
                 ) : (
                   <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5">
                     {teams.map((team) => (
                       <TeamChip
                         key={team.id}
                         team={team}
-                        selected={selectedTeamId === team.id}
+                        selected={auctionState?.current_team_id === team.id}
                         disabled={
-                          !!currentPlayer &&
-                          (team.remaining ?? 0) < (currentPlayer.base_price || 0)
+                          nextBid == null || (team.remaining ?? 0) < nextBid
                         }
-                        onSelect={setSelectedTeamId}
+                        onSelect={placeRuleBid}
                       />
                     ))}
                   </div>
@@ -1268,29 +1374,91 @@ const AuctionControl = () => {
             {/* Bid call trail for this lot */}
             <Card className="glass border-white/15">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base text-white">Bid calls (this player)</CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-base text-white">Bid calls (this player)</CardTitle>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    disabled={busy || recentBids.length === 0}
+                    onClick={undoLastBid}
+                    title="Revert the last bid call"
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                    Undo last bid
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent>
                 {recentBids.length === 0 ? (
                   <p className="text-sm text-white/45">
-                    No bids yet — select team, set amount, click Record bid.
+                    No bids yet — tap a team logo to bid at the rule amount, or
+                    select team, set amount, click Record bid.
                   </p>
                 ) : (
                   <ul className="max-h-48 divide-y divide-white/10 overflow-y-auto">
-                    {[...recentBids].reverse().map((bid, i) => (
-                      <li
-                        key={`${bid.timestamp || i}-${bid.amount}-${bid.team_id || bid.team_name}`}
-                        className="flex items-center justify-between gap-2 py-2 text-sm"
-                      >
-                        <span className="min-w-0 truncate text-white/75">
-                          <span className="mr-2 text-white/35">{recentBids.length - i}.</span>
-                          {bid.team_name || bid.team_id || 'Team'}
-                        </span>
-                        <span className="shrink-0 font-semibold tabular-nums text-emerald-300">
-                          {money(bid.amount)}
-                        </span>
-                      </li>
-                    ))}
+                    {[...recentBids].reverse().map((bid, i) => {
+                      const isLatest = i === recentBids.length - 1;
+                      const editing = isLatest && editAmount !== null;
+                      return (
+                        <li
+                          key={`${bid.timestamp || i}-${bid.amount}-${bid.team_id || bid.team_name}`}
+                          className="flex items-center justify-between gap-2 py-2 text-sm"
+                        >
+                          <span className="min-w-0 truncate text-white/75">
+                            <span className="mr-2 text-white/35">{recentBids.length - i}.</span>
+                            {bid.team_name || bid.team_id || 'Team'}
+                          </span>
+                          {editing ? (
+                            <span className="flex shrink-0 items-center gap-1">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={editAmount}
+                                onChange={(e) => setEditAmount(e.target.value)}
+                                className="h-7 w-28 border-white/20 bg-white/5 text-white"
+                                aria-label="Corrected bid amount"
+                              />
+                              <Button
+                                size="sm"
+                                className="h-7 bg-emerald-600 px-2 text-white hover:bg-emerald-700"
+                                disabled={busy}
+                                onClick={saveEditedBid}
+                              >
+                                Save
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 border-white/20 bg-white/5 px-2 text-white hover:bg-white/10"
+                                disabled={busy}
+                                onClick={() => setEditAmount(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </span>
+                          ) : (
+                            <span className="flex shrink-0 items-center gap-1">
+                              <span className="font-semibold tabular-nums text-emerald-300">
+                                {money(bid.amount)}
+                              </span>
+                              {isLatest && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 px-1.5 text-white/50 hover:bg-white/10 hover:text-white"
+                                  disabled={busy}
+                                  onClick={() => setEditAmount(String(bid.amount))}
+                                  title="Correct the latest bid amount"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </CardContent>

@@ -50,6 +50,18 @@ class TokenResponse(BaseModel):
     user: UserResponse
 
 # Event Models
+class BidIncrementTier(BaseModel):
+    """One step of an event's operator-bidding increment ladder (issue #94).
+
+    The tier applies while the current bid is strictly below ``up_to``.
+    The last tier must be open-ended (``up_to`` null) so there is always
+    an increment. Default ladder (base 10k): +5k until 50k, +10k until
+    100k, +20k after.
+    """
+    up_to: Optional[int] = None
+    increment: int
+
+
 class EventRules(BaseModel):
     min_squad_size: int = 11
     max_squad_size: int = 18
@@ -57,6 +69,10 @@ class EventRules(BaseModel):
     max_foreign_players: Optional[int] = None
     timer_duration: int = 60  # seconds per player
     rtm_cards_per_team: int = 2
+    # Operator-bidding increment ladder (issue #94). None = default ladder
+    # (+5k < 50k, +10k < 100k, +20k above). Stored in Event.rules JSONB /
+    # the Firestore event doc, so no migration is needed.
+    bid_increment_tiers: Optional[List[BidIncrementTier]] = None
 
 class PaymentSettings(BaseModel):
     collect_payment: bool = False
