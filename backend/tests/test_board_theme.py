@@ -89,8 +89,6 @@ def test_public_player_payload_includes_theme():
         category=None,
         sold_team=None,
         sponsors=[],
-        completed_players=None,
-        total_players=None,
     )
     assert out["event"]["board_theme"] == "emerald"
 
