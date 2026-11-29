@@ -3,6 +3,7 @@
 // alias (existing `@/` imports in tested files are mocked there).
 import { extractCardStats, normalizePlayerCardConfig } from '../lib/playerCardConfig';
 import { formatSerialNumber } from '../utils/serialNumber';
+import { getSharpPhotoUrl } from '../utils/imageUtils';
 import { cn } from '../lib/utils';
 
 const formatPrice = (amount) => {
@@ -23,6 +24,11 @@ const formatPrice = (amount) => {
  *
  * Prices render in rupees (₹) — the app stores base/current prices in
  * rupees, where the template mock shows "PTS".
+ *
+ * `baseFontMax` caps the card's base font size (the whole card is sized
+ * in em off it). It defaults to 16px — the Event Settings preview size.
+ * The full-screen display board passes 32 so the card's text scales up
+ * with the wall instead of staying preview-sized inside a huge card.
  */
 export default function PlayerCard({
   player,
@@ -32,6 +38,7 @@ export default function PlayerCard({
   config,
   photoSrc,
   bidPulse = false,
+  baseFontMax = 16,
   className,
 }) {
   const cfg = normalizePlayerCardConfig(config);
@@ -44,6 +51,9 @@ export default function PlayerCard({
   const showHeaderRow = cfg.showHeader || cfg.showLeagueBadge;
   const showPrices = (cfg.showBasePrice && basePrice != null) || (cfg.showCurrentBid && bid != null);
   const showPhoto = cfg.showPhoto;
+  // Serve the photo at board size: a Drive w400 / untransformed original
+  // upscales and looks soft in the card's ~600px+ photo slot.
+  const sharpPhotoSrc = getSharpPhotoUrl(photoSrc);
 
   return (
     <div
@@ -70,9 +80,9 @@ export default function PlayerCard({
       <div className="relative flex h-full">
         {showPhoto && (
           <div className="relative h-full w-[30%] shrink-0 overflow-hidden">
-            {photoSrc ? (
+            {sharpPhotoSrc ? (
               <img
-                src={photoSrc}
+                src={sharpPhotoSrc}
                 alt=""
                 className="h-full w-full object-cover"
                 onError={(e) => {
@@ -91,7 +101,10 @@ export default function PlayerCard({
           </div>
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col justify-center gap-[0.45em] px-[4%] py-[3%] text-[clamp(9px,1.35vw,16px)]">
+        <div
+          className="flex min-w-0 flex-1 flex-col justify-center gap-[0.45em] px-[4%] py-[3%]"
+          style={{ fontSize: `clamp(9px, 1.35vw, ${baseFontMax}px)` }}
+        >
           {showHeaderRow && (
             <div className="flex items-center justify-between gap-2">
               {cfg.showHeader ? (

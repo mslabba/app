@@ -66,4 +66,26 @@ describe('PlayerCard (issue #92)', () => {
     expect(html).not.toContain('027');
     expect(html).toContain('ARJUN NAIR');
   });
+
+  it('serves the photo at board size, not the old w400 (Drive) / untransformed (Cloudinary)', () => {
+    const driveHtml = renderCard({
+      photoSrc:
+        'https://drive.google.com/file/d/1AbC2dEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing',
+    });
+    expect(driveHtml).toContain(
+      'https://lh3.googleusercontent.com/d/1AbC2dEfGhIjKlMnOpQrStUvWxYz=w1200'
+    );
+    const cloudinaryHtml = renderCard({
+      photoSrc:
+        'https://res.cloudinary.com/drok5rkeb/image/upload/v1764000000/auction_players/sanjay.jpg',
+    });
+    expect(cloudinaryHtml).toContain('w_1200,c_limit,q_auto,f_auto');
+  });
+
+  it('scales the base font up on the full-screen board via baseFontMax', () => {
+    const html = renderCard({ baseFontMax: 32 });
+    expect(html).toContain('clamp(9px, 1.35vw, 32px)');
+    const defaultHtml = renderCard();
+    expect(defaultHtml).toContain('clamp(9px, 1.35vw, 16px)');
+  });
 });

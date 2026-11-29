@@ -1,22 +1,25 @@
 /**
- * Organizer display board (/display/:eventId) — fixed viewport, sponsors + bids.
+ * Organizer display board (/display/:eventId) — the player card ONLY.
+ *
+ * The board shows exactly what the Event Settings card preview shows:
+ * the PlayerCard (same config, same template), scaled to fill the wall.
+ * No sponsor strip, no "On the block" header, no timer, no latest-bids
+ * list — those live on the operator control panel, not the wall.
+ * The sold flash and the random-pick spinner are kept: they are transient
+ * auction moments that briefly replace the card, not board chrome.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
 import { Trophy } from 'lucide-react';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
-import { formatSerialLabel } from '@/utils/serialNumber';
-import { formatTimer, useBoardCountdown } from '@/lib/auctionTimer';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
-import BroadcastShell from '@/components/broadcast/BroadcastShell';
 import PlayerSpinner from '@/components/PlayerSpinner';
 import PlayerCard from '@/components/PlayerCard';
 import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
 import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
 import { mergeServerState } from '@/lib/auctionStateOptimistic';
 import { getBoardTheme } from '@/lib/boardThemes';
-import { cn } from '@/lib/utils';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 // Fallback state poll when the Firestore listener cannot attach.
@@ -44,25 +47,12 @@ function displayStateEqual(a, b) {
   );
 }
 
-const formatCurrency = (amount) => {
-  if (amount == null || Number.isNaN(Number(amount))) return '—';
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(Number(amount));
-};
-
 const AuctionDisplay = () => {
   const { eventId } = useParams();
   const [event, setEvent] = useState(null);
-  const [sponsors, setSponsors] = useState([]);
   const [auctionState, setAuctionState] = useState(null);
   const [currentPlayer, setCurrentPlayer] = useState(null);
   const [categories, setCategories] = useState([]);
-  const [teamLogos, setTeamLogos] = useState({});
-  const [lastUpdated, setLastUpdated] = useState(new Date());
   const [soldFlash, setSoldFlash] = useState(null);
   const prevPlayerRef = useRef(null);
   const prevBidRef = useRef(null);
@@ -72,34 +62,20 @@ const AuctionDisplay = () => {
   const stateInFlightRef = useRef(false);
   const mountedRef = useRef(true);
 
-  // Static data — event, categories, sponsors, team logos. Changes rarely,
-  // so it loads once on mount and when the tab becomes visible again.
+  // Static data — event + categories (the card needs both). Changes
+  // rarely, so it loads once on mount and when the tab becomes visible
+  // again. Sponsors and team logos are no longer fetched here: the board
+  // shows only the player card.
   const loadStatic = useCallback(async () => {
     if (!eventId) return;
     try {
-      const [catsResponse, eventResponse, sponsorsResponse, teamsResponse] =
-        await Promise.all([
-          axios.get(`${API}/auctions/${eventId}/categories`).catch(() => ({ data: [] })),
-          axios.get(`${API}/auctions/${eventId}`).catch(() => ({ data: null })),
-          axios.get(`${API}/sponsors/event/${eventId}`).catch(() => ({ data: [] })),
-          axios.get(`${API}/teams/event/${eventId}`).catch(() => ({ data: null })),
-        ]);
+      const [catsResponse, eventResponse] = await Promise.all([
+        axios.get(`${API}/auctions/${eventId}/categories`).catch(() => ({ data: [] })),
+        axios.get(`${API}/auctions/${eventId}`).catch(() => ({ data: null })),
+      ]);
       if (!mountedRef.current) return;
       setCategories(Array.isArray(catsResponse.data) ? catsResponse.data : []);
       if (eventResponse.data) setEvent(eventResponse.data);
-      const sp = Array.isArray(sponsorsResponse.data) ? sponsorsResponse.data : [];
-      setSponsors(sp.filter((s) => s.is_active !== false));
-      if (Array.isArray(teamsResponse.data)) {
-        const logos = {};
-        teamsResponse.data.forEach((t) => {
-          if (t?.logo_url) {
-            const url = convertGoogleDriveUrl(t.logo_url);
-            logos[t.id] = url;
-            if (t.name) logos[`name:${t.name}`] = url;
-          }
-        });
-        setTeamLogos(logos);
-      }
     } catch (error) {
       console.error('Failed to fetch display static data:', error);
     }
@@ -155,8 +131,6 @@ const AuctionDisplay = () => {
         team: state.current_team_name,
       };
     }
-
-    setLastUpdated(new Date());
   }, []);
 
   // Resolves the on-block player when it changes.
@@ -278,19 +252,6 @@ const AuctionDisplay = () => {
     currentPlayer?.photo_url || currentPlayer?.image_url || soldFlash?.photoUrl
   );
 
-  const { secondsLeft, paused: timerPaused, hasTimer } = useBoardCountdown(auctionState);
-  const auctionPaused = auctionState?.status === 'paused';
-
-  const showTimer =
-    currentPlayer &&
-    (auctionState?.status === 'in_progress' || auctionPaused) &&
-    hasTimer &&
-    secondsLeft != null;
-  const showPaused = Boolean(currentPlayer && (auctionPaused || timerPaused));
-
-  const logoFor = (teamId, teamName) =>
-    (teamId && teamLogos[teamId]) || (teamName && teamLogos[`name:${teamName}`]) || null;
-
   const bidAmount =
     auctionState?.current_bid ?? currentPlayer?.base_price ?? currentPlayer?.current_price;
 
@@ -309,10 +270,6 @@ const AuctionDisplay = () => {
     }
     prevBidAmountRef.current = bidAmount;
   }, [bidAmount]);
-
-  const latestBids = Array.isArray(auctionState?.bid_history)
-    ? [...auctionState.bid_history].slice(-2).reverse()
-    : [];
 
   const spin = auctionState?.spin;
   // Latch spin so 1.5s polling does not remount/restart the wheel
@@ -351,147 +308,55 @@ const AuctionDisplay = () => {
   const showSpin = Boolean(latchedSpin?.winner_id);
 
   return (
-    <BroadcastShell
-      event={event || { name: 'Live auction', logo_url: null }}
-      sponsors={sponsors}
-      theme={theme}
-      footerLeft="Display board"
-      footerRight={lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : undefined}
+    <div
+      className="relative flex h-screen w-full items-center justify-center overflow-hidden"
+      style={{ background: theme.shellBackground }}
     >
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {showSpin && latchedSpin && (
-          <PlayerSpinner
-            key={latchedSpinRef.current?.key || latchedSpin.winner_id}
-            players={latchedSpin.players}
-            winnerId={latchedSpin.winner_id}
-            spinKey={latchedSpin.started_at || latchedSpin.winner_id}
+      {showSpin && latchedSpin && (
+        <PlayerSpinner
+          key={latchedSpinRef.current?.key || latchedSpin.winner_id}
+          players={latchedSpin.players}
+          winnerId={latchedSpin.winner_id}
+          spinKey={latchedSpin.started_at || latchedSpin.winner_id}
+        />
+      )}
+      {soldFlash && !showSpin && (
+        <SoldOverlay
+          key={soldFlash.key || `${soldFlash.playerName}-${soldFlash.price}`}
+          type={soldFlash.type}
+          playerName={soldFlash.playerName}
+          teamName={soldFlash.teamName}
+          price={soldFlash.price}
+          photoUrl={soldFlash.photoUrl}
+          playerNumber={soldFlash.playerNumber}
+        />
+      )}
+      {currentPlayer && auctionState ? (
+        <div
+          key={currentPlayer.id || currentPlayer.name}
+          className="block-enter w-[min(96vw,170.67vh)]"
+        >
+          <PlayerCard
+            player={currentPlayer}
+            leagueName={event?.name}
+            categoryName={categoryName}
+            currentBid={bidAmount}
+            config={normalizePlayerCardConfig(event?.player_card_config)}
+            photoSrc={photoSrc}
+            bidPulse={bidPulse}
+            baseFontMax={32}
           />
-        )}
-        {soldFlash && !showSpin && (
-          <SoldOverlay
-            key={soldFlash.key || `${soldFlash.playerName}-${soldFlash.price}`}
-            type={soldFlash.type}
-            playerName={soldFlash.playerName}
-            teamName={soldFlash.teamName}
-            price={soldFlash.price}
-            photoUrl={soldFlash.photoUrl}
-            playerNumber={soldFlash.playerNumber}
-          />
-        )}
-
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden">
-          {/* Main player panel */}
-          <div className="flex min-h-0 flex-col overflow-hidden">
-            {currentPlayer && auctionState ? (
-              <div
-                key={currentPlayer.id || currentPlayer.name}
-                className="block-enter flex min-h-0 flex-1 flex-col rounded-2xl border border-white/15 bg-black/30 p-3 sm:p-4"
-              >
-                <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
-                  <span className="flex items-center gap-2">
-                    <span className="flex items-center text-sm font-semibold text-white/80">
-                      <Trophy
-                        className="mr-1.5 h-4 w-4"
-                        style={{ color: theme.accent }}
-                      />
-                      On the block
-                    </span>
-                    {auctionState.player_number != null && (
-                      <span
-                        className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-xs font-bold tracking-wide text-white ring-1 ring-white/20"
-                        style={{ animationDelay: '0.06s' }}
-                      >
-                        {formatSerialLabel(auctionState.player_number)}
-                      </span>
-                    )}
-                  </span>
-                  {showPaused && (
-                    <span className="animate-pulse rounded-xl bg-amber-500/90 px-3 py-1 text-sm font-black uppercase tracking-widest text-black sm:text-base">
-                      ⏸ Paused
-                    </span>
-                  )}
-                  {showTimer && (
-                    <span
-                      className={cn(
-                        'rounded-xl px-3 py-1 font-mono text-xl font-bold tabular-nums ring-1 sm:text-2xl',
-                        showPaused
-                          ? 'bg-amber-500/20 text-amber-100 ring-amber-400/50'
-                          : secondsLeft <= 10
-                          ? 'bg-red-600/40 text-red-100 ring-red-400/50'
-                          : 'bg-white/10 text-white ring-white/20'
-                      )}
-                    >
-                      {formatTimer(secondsLeft)}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex min-h-0 flex-1 flex-col justify-center gap-3 overflow-hidden">
-                  {/* Player card from the uploaded template (issue #92) —
-                      same card + config as the public LED wall and the
-                      PDF export. The extra-attributes grid is gone from
-                      the board: those fields stay in Player Management. */}
-                  <div className="mx-auto w-full max-w-4xl shrink-0">
-                    <PlayerCard
-                      player={currentPlayer}
-                      leagueName={event?.name}
-                      categoryName={categoryName}
-                      currentBid={bidAmount}
-                      config={normalizePlayerCardConfig(event?.player_card_config)}
-                      photoSrc={photoSrc}
-                      bidPulse={bidPulse}
-                    />
-                  </div>
-
-                  {latestBids.length > 0 && (
-                    <div
-                      className="block-fade-up mx-auto w-full max-w-4xl shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                      style={{ animationDelay: '0.4s' }}
-                    >
-                      <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-white/40">
-                        Latest bids
-                      </p>
-                      <ul className="space-y-0.5 text-sm">
-                        {latestBids.map((b, i) => (
-                          <li
-                            key={`${b.timestamp || i}-${b.amount}-${b.team_name}`}
-                            className="flex justify-between gap-2 text-white/80"
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              {logoFor(b.team_id, b.team_name) && (
-                                <img
-                                  src={logoFor(b.team_id, b.team_name)}
-                                  alt=""
-                                  className="h-5 w-5 shrink-0 rounded-full bg-white object-contain"
-                                />
-                              )}
-                              <span className="truncate">{b.team_name || 'Team'}</span>
-                            </span>
-                            <span
-                              className="shrink-0 font-bold tabular-nums"
-                              style={{ color: theme.accent }}
-                            >
-                              {formatCurrency(b.amount)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-white/15 bg-black/20 text-center">
-                <Trophy className="mb-3 h-12 w-12 text-white/30" />
-                <p className="text-xl text-white/70">No active player</p>
-                <p className="mt-1 text-sm text-white/45">Waiting for the next player…</p>
-              </div>
-            )}
-          </div>
         </div>
-      </div>
-    </BroadcastShell>
+      ) : (
+        <div className="text-center">
+          <Trophy className="mx-auto mb-3 h-12 w-12 text-white/30" />
+          <p className="text-xl text-white/70">No active player</p>
+          <p className="mt-1 text-sm text-white/45">Waiting for the next player…</p>
+        </div>
+      )}
+    </div>
   );
+
 };
 
 export default AuctionDisplay;
