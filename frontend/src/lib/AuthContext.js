@@ -56,10 +56,14 @@ export const AuthProvider = ({ children }) => {
 
           // Fetch user profile from backend
           console.log('Fetching user profile from backend...');
+          // Timeout: a hung backend must not wedge the app on
+          // "Loading your profile..." forever — on timeout the catch
+          // below falls back to the default profile.
           const response = await axios.get(`${API}/auth/me`, {
             headers: {
               'Authorization': `Bearer ${idToken}`
-            }
+            },
+            timeout: 10000
           });
 
           if (!isMounted) return;

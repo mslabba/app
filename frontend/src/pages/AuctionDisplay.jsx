@@ -1,7 +1,7 @@
 /**
  * Organizer display board (/display/:eventId) — fixed viewport, sponsors + bids.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
 import { Trophy } from 'lucide-react';
@@ -13,9 +13,35 @@ import BroadcastShell from '@/components/broadcast/BroadcastShell';
 import PlayerSpinner from '@/components/PlayerSpinner';
 import PlayerCard from '@/components/PlayerCard';
 import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
+import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
+import { mergeServerState } from '@/lib/auctionStateOptimistic';
 import { cn } from '@/lib/utils';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+// Fallback state poll when the Firestore listener cannot attach.
+const STATE_POLL_MS = 1500;
+// Slow safety refresh while the listener is live (state is pushed).
+const LIVE_SAFETY_MS = 30000;
+
+function displayStateEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.status === b.status &&
+    a.current_player_id === b.current_player_id &&
+    a.current_bid === b.current_bid &&
+    a.current_team_id === b.current_team_id &&
+    a.current_team_name === b.current_team_name &&
+    (a.bid_history?.length || 0) === (b.bid_history?.length || 0) &&
+    (a.spin?.winner_id || null) === (b.spin?.winner_id || null) &&
+    (a.spin?.started_at || null) === (b.spin?.started_at || null) &&
+    (a.last_result?.at || null) === (b.last_result?.at || null) &&
+    (a.last_result?.type || null) === (b.last_result?.type || null) &&
+    (a.timer?.updated_at || null) === (b.timer?.updated_at || null) &&
+    a.player_number === b.player_number &&
+    a.total_players === b.total_players
+  );
+}
 
 const formatCurrency = (amount) => {
   if (amount == null || Number.isNaN(Number(amount))) return '—';
@@ -41,103 +67,196 @@ const AuctionDisplay = () => {
   const prevBidRef = useRef(null);
   const [bidPulse, setBidPulse] = useState(false);
   const prevBidAmountRef = useRef(null);
+  const prevPlayerIdRef = useRef(null);
+  const stateInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
 
+  // Static data — event, categories, sponsors, team logos. Changes rarely,
+  // so it loads once on mount and when the tab becomes visible again.
+  const loadStatic = useCallback(async () => {
+    if (!eventId) return;
+    try {
+      const [catsResponse, eventResponse, sponsorsResponse, teamsResponse] =
+        await Promise.all([
+          axios.get(`${API}/auctions/${eventId}/categories`).catch(() => ({ data: [] })),
+          axios.get(`${API}/auctions/${eventId}`).catch(() => ({ data: null })),
+          axios.get(`${API}/sponsors/event/${eventId}`).catch(() => ({ data: [] })),
+          axios.get(`${API}/teams/event/${eventId}`).catch(() => ({ data: null })),
+        ]);
+      if (!mountedRef.current) return;
+      setCategories(Array.isArray(catsResponse.data) ? catsResponse.data : []);
+      if (eventResponse.data) setEvent(eventResponse.data);
+      const sp = Array.isArray(sponsorsResponse.data) ? sponsorsResponse.data : [];
+      setSponsors(sp.filter((s) => s.is_active !== false));
+      if (Array.isArray(teamsResponse.data)) {
+        const logos = {};
+        teamsResponse.data.forEach((t) => {
+          if (t?.logo_url) {
+            const url = convertGoogleDriveUrl(t.logo_url);
+            logos[t.id] = url;
+            if (t.name) logos[`name:${t.name}`] = url;
+          }
+        });
+        setTeamLogos(logos);
+      }
+    } catch (error) {
+      console.error('Failed to fetch display static data:', error);
+    }
+  }, [eventId]);
+
+  // Applies a server state (REST or Firestore snapshot) to the board:
+  // sold flash, bid trail, timer. The current player loads only when the
+  // player on the block changes.
+  const applyDisplayState = useCallback((state) => {
+    if (!state) return;
+    setAuctionState((prev) => {
+      const next = mergeServerState(prev, state);
+      return displayStateEqual(prev, next) ? prev : next;
+    });
+
+    const lr = state?.last_result;
+    if (lr?.type && lr?.at) {
+      const age = Date.now() - new Date(lr.at).getTime();
+      if (age < 12000 && age >= 0) {
+        setSoldFlash({
+          type: lr.type,
+          playerName: lr.player_name,
+          teamName: lr.team_name,
+          price: lr.price,
+          photoUrl: convertGoogleDriveUrl(lr.photo_url),
+          key: lr.at,
+          playerNumber: state.player_number ?? null,
+        });
+      }
+    }
+
+    if (!state.current_player_id) {
+      if (prevPlayerRef.current && !lr) {
+        const p = prevPlayerRef.current;
+        if (p.status === 'sold' || prevBidRef.current?.team) {
+          setSoldFlash({
+            type: 'sold',
+            playerName: p.name,
+            teamName: prevBidRef.current?.team || p.sold_to_team_name,
+            price: prevBidRef.current?.bid || p.sold_price,
+            photoUrl: convertGoogleDriveUrl(p.photo_url),
+            key: String(Date.now()),
+            playerNumber: state.player_number ?? null,
+          });
+        }
+      }
+      setCurrentPlayer(null);
+    }
+
+    if (state.current_bid != null) {
+      prevBidRef.current = {
+        bid: state.current_bid,
+        team: state.current_team_name,
+      };
+    }
+
+    setLastUpdated(new Date());
+  }, []);
+
+  // Resolves the on-block player when it changes.
+  // Runs detached from the state poll so a slow player fetch cannot pile
+  // up state requests behind it.
+  const resolvePlayer = useCallback((state) => {
+    if (!state) return;
+    const playerChanged = state.current_player_id !== prevPlayerIdRef.current;
+    if (state.current_player_id) {
+      if (!playerChanged) return;
+      prevPlayerIdRef.current = state.current_player_id;
+      axios
+        .get(`${API}/players/${state.current_player_id}`)
+        .then(({ data }) => {
+          if (!mountedRef.current) return;
+          setCurrentPlayer(data);
+          prevPlayerRef.current = data;
+        })
+        .catch(() => {
+          if (mountedRef.current) setCurrentPlayer(null);
+        });
+      return;
+    }
+    if (playerChanged) {
+      prevPlayerIdRef.current = null;
+    }
+  }, []);
+
+  // Single REST state read (with an in-flight guard so slow responses never
+  // overlap into the pending pile-up the old 1.5s loop produced).
+  const loadState = useCallback(async () => {
+    if (!eventId || stateInFlightRef.current) return null;
+    stateInFlightRef.current = true;
+    try {
+      const { data } = await axios.get(`${API}/auction/state/${eventId}`);
+      if (!mountedRef.current) return null;
+      applyDisplayState(data);
+      resolvePlayer(data);
+      return data;
+    } catch (error) {
+      console.error('Failed to fetch auction state:', error);
+      return null;
+    } finally {
+      stateInFlightRef.current = false;
+    }
+  }, [eventId, applyDisplayState, resolvePlayer]);
+
+  // Boot: static data once + first state read.
   useEffect(() => {
     if (!eventId) return undefined;
-    let cancelled = false;
-
-    const fetchAuctionData = async () => {
-      try {
-        const [auctionResponse, catsResponse, eventResponse, sponsorsResponse, teamsResponse] =
-          await Promise.all([
-            axios.get(`${API}/auction/state/${eventId}`),
-            axios.get(`${API}/auctions/${eventId}/categories`).catch(() => ({ data: [] })),
-            axios.get(`${API}/auctions/${eventId}`).catch(() => ({ data: null })),
-            axios.get(`${API}/sponsors/event/${eventId}`).catch(() => ({ data: [] })),
-            axios.get(`${API}/teams/event/${eventId}`).catch(() => ({ data: null })),
-          ]);
-        if (cancelled) return;
-
-        const state = auctionResponse.data;
-        setAuctionState(state);
-        setCategories(Array.isArray(catsResponse.data) ? catsResponse.data : []);
-        if (eventResponse.data) setEvent(eventResponse.data);
-        const sp = Array.isArray(sponsorsResponse.data) ? sponsorsResponse.data : [];
-        setSponsors(sp.filter((s) => s.is_active !== false));
-        if (Array.isArray(teamsResponse.data)) {
-          const logos = {};
-          teamsResponse.data.forEach((t) => {
-            if (t?.logo_url) {
-              const url = convertGoogleDriveUrl(t.logo_url);
-              logos[t.id] = url;
-              if (t.name) logos[`name:${t.name}`] = url;
-            }
-          });
-          setTeamLogos(logos);
-        }
-
-        const lr = state?.last_result;
-        if (lr?.type && lr?.at) {
-          const age = Date.now() - new Date(lr.at).getTime();
-          if (age < 12000 && age >= 0) {
-            setSoldFlash({
-              type: lr.type,
-              playerName: lr.player_name,
-              teamName: lr.team_name,
-              price: lr.price,
-              photoUrl: convertGoogleDriveUrl(lr.photo_url),
-              key: lr.at,
-              playerNumber: state.player_number ?? null,
-            });
-          }
-        }
-
-        if (state.current_player_id) {
-          const playerResponse = await axios.get(
-            `${API}/players/${state.current_player_id}`
-          );
-          if (cancelled) return;
-          setCurrentPlayer(playerResponse.data);
-          prevPlayerRef.current = playerResponse.data;
-
-        } else {
-          if (prevPlayerRef.current && !lr) {
-            const p = prevPlayerRef.current;
-            if (p.status === 'sold' || prevBidRef.current?.team) {
-              setSoldFlash({
-                type: 'sold',
-                playerName: p.name,
-                teamName: prevBidRef.current?.team || p.sold_to_team_name,
-                price: prevBidRef.current?.bid || p.sold_price,
-                photoUrl: convertGoogleDriveUrl(p.photo_url),
-                key: String(Date.now()),
-                playerNumber: state.player_number ?? null,
-              });
-            }
-          }
-          setCurrentPlayer(null);
-        }
-
-        if (state.current_bid != null) {
-          prevBidRef.current = {
-            bid: state.current_bid,
-            team: state.current_team_name,
-          };
-        }
-
-        setLastUpdated(new Date());
-      } catch (error) {
-        console.error('Failed to fetch auction data:', error);
-      }
-    };
-
-    fetchAuctionData();
-    const interval = setInterval(fetchAuctionData, 1500);
+    mountedRef.current = true;
+    loadStatic();
+    loadState();
     return () => {
-      cancelled = true;
-      clearInterval(interval);
+      mountedRef.current = false;
     };
-  }, [eventId]);
+  }, [eventId, loadStatic, loadState]);
+
+  // Live Firestore listener — the auction_state doc is pushed on every bid,
+  // so the board updates the instant the operator taps. Falls back to
+  // polling when the listener cannot attach (e.g. Firestore rules deny the
+  // public read). The doc has no server-computed serial fields, so a new
+  // lot triggers one REST read to fill the stored player serial number.
+  const handleLiveState = useCallback((docState) => {
+    const playerChanged = docState.current_player_id !== prevPlayerIdRef.current;
+    applyDisplayState(docState);
+    resolvePlayer(docState);
+    if (playerChanged) loadState();
+  }, [applyDisplayState, resolvePlayer, loadState]);
+
+  const liveSync = useAuctionStateListener(eventId, {
+    enabled: true,
+    onState: handleLiveState,
+  });
+
+  // Polling — state-only ticks while the listener is down; a slow safety
+  // refresh while it is live.
+  useEffect(() => {
+    if (!eventId) return undefined;
+    if (liveSync) {
+      const id = setInterval(() => {
+        if (document.hidden) return;
+        loadState();
+      }, LIVE_SAFETY_MS);
+      const onVisible = () => {
+        if (document.hidden) return;
+        loadStatic();
+        loadState();
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => {
+        clearInterval(id);
+        document.removeEventListener('visibilitychange', onVisible);
+      };
+    }
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      loadState();
+    }, STATE_POLL_MS);
+    return () => clearInterval(id);
+  }, [eventId, liveSync, loadState, loadStatic]);
 
   useEffect(() => {
     if (!soldFlash) return undefined;

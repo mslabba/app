@@ -43,6 +43,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
+import {
+  DEFAULT_BID_INCREMENT_TIERS,
+  normalizeTiers,
+  validateTiers,
+} from '@/lib/bidIncrements';
 import ImageUpload from '@/components/ImageUpload';
 import PlayerCard from '@/components/PlayerCard';
 import {
@@ -191,6 +196,9 @@ const emptyForm = () => ({
     min_bid_increment: 50000,
     timer_duration: 60,
     rtm_cards_per_team: 2,
+    // Operator-bidding increment ladder (issue #94): +5k until 50k,
+    // +10k until 100k, +20k after. Last tier is open-ended (up_to null).
+    bid_increment_tiers: DEFAULT_BID_INCREMENT_TIERS.map((t) => ({ ...t })),
   },
   payment_settings: {
     collect_payment: false,
@@ -273,6 +281,7 @@ const EventSettings = () => {
             min_bid_increment: data.rules?.min_bid_increment ?? 50000,
             timer_duration: data.rules?.timer_duration ?? 60,
             rtm_cards_per_team: data.rules?.rtm_cards_per_team ?? 2,
+            bid_increment_tiers: normalizeTiers(data.rules?.bid_increment_tiers),
           },
           payment_settings: {
             collect_payment: !!data.payment_settings?.collect_payment,
@@ -611,6 +620,26 @@ const EventSettings = () => {
       })),
     };
 
+    // Operator-bidding increment ladder (issue #94): parse the editor
+    // rows; the last tier is always open-ended (up_to null).
+    const bidIncrementTiers = (formData.rules.bid_increment_tiers || []).map(
+      (t, i, arr) => ({
+        up_to:
+          i === arr.length - 1
+            ? null
+            : t.up_to === '' || t.up_to === null || t.up_to === undefined
+              ? null
+              : parseInt(t.up_to, 10),
+        increment: parseInt(t.increment, 10),
+      })
+    );
+    try {
+      validateTiers(bidIncrementTiers);
+    } catch (err) {
+      toast.error(`Bid increment tiers: ${err.message}`);
+      return;
+    }
+
     setSaving(true);
     try {
       await axios.put(
@@ -627,6 +656,7 @@ const EventSettings = () => {
             min_bid_increment: parseInt(formData.rules.min_bid_increment, 10) || 50000,
             timer_duration: parseInt(formData.rules.timer_duration, 10) || 60,
             rtm_cards_per_team: parseInt(formData.rules.rtm_cards_per_team, 10) || 2,
+            bid_increment_tiers: bidIncrementTiers,
           },
           payment_settings: {
             collect_payment: !!formData.payment_settings.collect_payment,
@@ -1673,6 +1703,124 @@ const EventSettings = () => {
                     }
                     className="border-white/20 bg-white/5 text-white"
                   />
+                </div>
+              </div>
+
+              {/* Operator-bidding increment ladder (issue #94) */}
+              <div className="mt-6 space-y-3 border-t border-white/10 pt-4">
+                <div>
+                  <Label className="text-white/80">Bid increment tiers</Label>
+                  <p className="mt-1 text-xs text-white/45">
+                    How the next bid grows as the price rises. The first bid of a
+                    lot is the player&apos;s base price; after that the operator
+                    taps a team logo and the bid rises by the tier&apos;s increment.
+                    The last tier has no upper limit.
+                  </p>
+                </div>
+                {(formData.rules.bid_increment_tiers || []).map((tier, i, arr) => {
+                  const isLast = i === arr.length - 1;
+                  const updateTier = (patch) => {
+                    const next = arr.map((t, j) => (j === i ? { ...t, ...patch } : t));
+                    setFormData({
+                      ...formData,
+                      rules: { ...formData.rules, bid_increment_tiers: next },
+                    });
+                  };
+                  return (
+                    <div key={i} className="flex flex-wrap items-end gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-xs text-white/60">Bid below ₹</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          placeholder={isLast ? 'No limit' : 'e.g. 50000'}
+                          disabled={isLast}
+                          value={isLast ? '' : tier.up_to ?? ''}
+                          onChange={(e) => updateTier({ up_to: e.target.value })}
+                          className="w-36 border-white/20 bg-white/5 text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs text-white/60">Increment ₹</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={tier.increment ?? ''}
+                          onChange={(e) => updateTier({ increment: e.target.value })}
+                          className="w-36 border-white/20 bg-white/5 text-white"
+                        />
+                      </div>
+                      <span className="pb-2 text-xs text-white/45">
+                        {isLast
+                          ? 'above — always applies'
+                          : `then ₹${Number(tier.increment || 0).toLocaleString()} more per bid`}
+                      </span>
+                      {!isLast && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="mb-1 text-white/50 hover:bg-white/10 hover:text-white"
+                          onClick={() => {
+                            const next = arr.filter((_, j) => j !== i);
+                            setFormData({
+                              ...formData,
+                              rules: { ...formData.rules, bid_increment_tiers: next },
+                            });
+                          }}
+                          title="Remove this tier"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    onClick={() => {
+                      const tiers = formData.rules.bid_increment_tiers || [];
+                      // Insert before the open-ended last tier.
+                      const last = tiers[tiers.length - 1] || { up_to: null, increment: 20000 };
+                      const prevUpTo = tiers.length > 1 ? tiers[tiers.length - 2]?.up_to : null;
+                      const next = [
+                        ...tiers.slice(0, -1),
+                        {
+                          up_to: prevUpTo ? prevUpTo + 50000 : 50000,
+                          increment: 5000,
+                        },
+                        last,
+                      ];
+                      setFormData({
+                        ...formData,
+                        rules: { ...formData.rules, bid_increment_tiers: next },
+                      });
+                    }}
+                  >
+                    <Plus className="mr-1.5 h-4 w-4" />
+                    Add tier
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    onClick={() =>
+                      setFormData({
+                        ...formData,
+                        rules: {
+                          ...formData.rules,
+                          bid_increment_tiers: DEFAULT_BID_INCREMENT_TIERS.map((t) => ({ ...t })),
+                        },
+                      })
+                    }
+                  >
+                    Reset to default (+5k / +10k / +20k)
+                  </Button>
                 </div>
               </div>
             </CardContent>
