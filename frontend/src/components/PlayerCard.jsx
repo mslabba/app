@@ -3,7 +3,7 @@
 // alias (existing `@/` imports in tested files are mocked there).
 import { extractCardStats, normalizePlayerCardConfig } from '../lib/playerCardConfig';
 import { formatSerialNumber } from '../utils/serialNumber';
-import { getSharpPhotoUrl } from '../utils/imageUtils';
+import { convertGoogleDriveUrl, getSharpPhotoUrl } from '../utils/imageUtils';
 import { cn } from '../lib/utils';
 
 const formatPrice = (amount) => {
@@ -29,10 +29,15 @@ const formatPrice = (amount) => {
  * in em off it). It defaults to 16px — the Event Settings preview size.
  * The full-screen display board passes 32 so the card's text scales up
  * with the wall instead of staying preview-sized inside a huge card.
+ *
+ * `leagueLogoUrl` is the event/auction logo, shown next to the league
+ * name on the top-right when the league badge is enabled. The
+ * PowerAuction logo (top-left) is the app's own mark.
  */
 export default function PlayerCard({
   player,
   leagueName,
+  leagueLogoUrl,
   categoryName,
   currentBid,
   config,
@@ -54,6 +59,9 @@ export default function PlayerCard({
   // Serve the photo at board size: a Drive w400 / untransformed original
   // upscales and looks soft in the card's ~600px+ photo slot.
   const sharpPhotoSrc = getSharpPhotoUrl(photoSrc);
+  const sharpLeagueLogo = leagueLogoUrl
+    ? convertGoogleDriveUrl(leagueLogoUrl)
+    : null;
 
   return (
     <div
@@ -79,7 +87,7 @@ export default function PlayerCard({
 
       <div className="relative flex h-full">
         {showPhoto && (
-          <div className="relative h-full w-[30%] shrink-0 overflow-hidden">
+          <div className="relative h-full w-[26%] shrink-0 overflow-hidden">
             {sharpPhotoSrc ? (
               <img
                 src={sharpPhotoSrc}
@@ -108,7 +116,12 @@ export default function PlayerCard({
           {showHeaderRow && (
             <div className="flex items-center justify-between gap-2">
               {cfg.showHeader ? (
-                <span className="text-[1.25em] font-black tracking-tight text-white">
+                <span className="flex items-center gap-2 text-[1.25em] font-black tracking-tight text-white">
+                  <img
+                    src="/images/sports/logo-final.png"
+                    alt=""
+                    className="h-[1.6em] w-[1.6em] shrink-0 object-contain"
+                  />
                   PowerAuction
                 </span>
               ) : (
@@ -116,20 +129,28 @@ export default function PlayerCard({
               )}
               {cfg.showLeagueBadge && leagueName && (
                 <span className="flex min-w-0 items-center gap-1.5 text-[0.95em] font-bold uppercase tracking-wider text-white/90">
-                  <svg
-                    viewBox="0 0 24 24"
-                    className="h-[1.5em] w-[1.5em] shrink-0 text-cyan-300"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    aria-hidden
-                  >
-                    <path
-                      strokeLinejoin="round"
-                      d="M12 2.5 20 5.5v6c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10v-6l8-3Z"
+                  {sharpLeagueLogo ? (
+                    <img
+                      src={sharpLeagueLogo}
+                      alt=""
+                      className="h-[1.6em] w-[1.6em] shrink-0 rounded object-cover"
                     />
-                    <path strokeLinecap="round" d="M8.5 12.5 11 15l4.5-5.5" />
-                  </svg>
+                  ) : (
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="h-[1.5em] w-[1.5em] shrink-0 text-cyan-300"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      aria-hidden
+                    >
+                      <path
+                        strokeLinejoin="round"
+                        d="M12 2.5 20 5.5v6c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10v-6l8-3Z"
+                      />
+                      <path strokeLinecap="round" d="M8.5 12.5 11 15l4.5-5.5" />
+                    </svg>
+                  )}
                   <span className="truncate">{leagueName}</span>
                 </span>
               )}

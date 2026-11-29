@@ -339,6 +339,7 @@ const AuctionDisplay = () => {
           <PlayerCard
             player={currentPlayer}
             leagueName={event?.name}
+            leagueLogoUrl={event?.logo_url}
             categoryName={categoryName}
             currentBid={bidAmount}
             config={normalizePlayerCardConfig(event?.player_card_config)}

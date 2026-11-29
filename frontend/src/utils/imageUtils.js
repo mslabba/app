@@ -1,9 +1,11 @@
 /**
  * Convert Google Drive sharing links to direct image URLs that work in <img> tags
  * @param {string} url - Original URL (Google Drive link or direct URL)
+ * @param {string} size - Requested width (default w1200: the card photo slot
+ *   is ~600px+ wide on a full-screen board, so a 400px source upscales soft)
  * @returns {string} - Converted URL or original if not a Google Drive link
  */
-export const convertGoogleDriveUrl = (url) => {
+export const convertGoogleDriveUrl = (url, size = 'w1200') => {
   if (!url || typeof url !== 'string') {
     return url;
   }
@@ -27,9 +29,8 @@ export const convertGoogleDriveUrl = (url) => {
       const fileId = match[1];
       // Use lh3.googleusercontent.com format for better CORS compatibility
       // This format works better with cross-origin requests than thumbnail API
-      // w1200 (not w400): the player card photo slot is ~600px+ wide on a
-      // full-screen board, so a 400px source upscales and looks soft.
-      return `https://lh3.googleusercontent.com/d/${fileId}=w1200`;
+      // (Google never serves wider than the original, so a big size is safe.)
+      return `https://lh3.googleusercontent.com/d/${fileId}=${size}`;
     }
   }
 
@@ -65,9 +66,12 @@ export const optimizeCloudinaryUrl = (url, width = 1200) => {
 
 /**
  * Best-size photo URL for the player card on a big board.
- * Google Drive photos are served at w1200 (the old w400 upscaled and
- * looked soft); Cloudinary photos get a sized transformation; anything
- * else is returned as-is.
+ * Google Drive photos are served at w1600 and Cloudinary photos at
+ * w_1600 — the card's photo slot is ~600px+ wide on a full-screen board,
+ * and the old w400 / untransformed sources upscaled soft. Neither host
+ * serves wider than the original, so a big size never invents detail —
+ * it just stops throwing the original's detail away. If the uploaded
+ * photo itself is small, no size can sharpen it; re-upload a bigger one.
  * @param {string} url - Original photo URL
  * @returns {string} - Display-ready URL or the original
  */
@@ -76,10 +80,10 @@ export const getSharpPhotoUrl = (url) => {
     return url;
   }
   if (url.toLowerCase().includes('drive.google.com')) {
-    return convertGoogleDriveUrl(url);
+    return convertGoogleDriveUrl(url, 'w1600');
   }
   if (url.includes('res.cloudinary.com')) {
-    return optimizeCloudinaryUrl(url);
+    return optimizeCloudinaryUrl(url, 1600);
   }
   return url;
 };

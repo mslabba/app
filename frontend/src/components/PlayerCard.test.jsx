@@ -73,13 +73,28 @@ describe('PlayerCard (issue #92)', () => {
         'https://drive.google.com/file/d/1AbC2dEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing',
     });
     expect(driveHtml).toContain(
-      'https://lh3.googleusercontent.com/d/1AbC2dEfGhIjKlMnOpQrStUvWxYz=w1200'
+      'https://lh3.googleusercontent.com/d/1AbC2dEfGhIjKlMnOpQrStUvWxYz=w1600'
     );
     const cloudinaryHtml = renderCard({
       photoSrc:
         'https://res.cloudinary.com/drok5rkeb/image/upload/v1764000000/auction_players/sanjay.jpg',
     });
-    expect(cloudinaryHtml).toContain('w_1200,c_limit,q_auto,f_auto');
+    expect(cloudinaryHtml).toContain('w_1600,c_limit,q_auto,f_auto');
+  });
+
+  it('shows the PowerAuction logo top-left and the league logo top-right when provided', () => {
+    const html = renderCard({
+      leagueLogoUrl: 'https://example.com/city-premier-league-logo.png',
+    });
+    expect(html).toContain('/images/sports/logo-final.png');
+    expect(html).toContain('https://example.com/city-premier-league-logo.png');
+    expect(html).toContain('FASHION PREMIER LEAGUE');
+  });
+
+  it('falls back to the shield icon when no league logo is provided', () => {
+    const html = renderCard();
+    expect(html).toContain('/images/sports/logo-final.png');
+    expect(html).not.toContain('city-premier-league-logo.png');
   });
 
   it('scales the base font up on the full-screen board via baseFontMax', () => {

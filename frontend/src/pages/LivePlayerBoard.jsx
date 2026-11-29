@@ -236,6 +236,7 @@ export default function LivePlayerBoard() {
               <PlayerCard
                 player={player}
                 leagueName={data?.event?.name}
+                leagueLogoUrl={data?.event?.logo_url}
                 categoryName={player.category_name}
                 currentBid={bid}
                 config={normalizePlayerCardConfig(data?.event?.player_card_config)}

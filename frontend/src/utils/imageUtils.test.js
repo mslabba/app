@@ -39,11 +39,11 @@ describe('imageUtils — board-size photos', () => {
     );
   });
 
-  it('getSharpPhotoUrl dispatches by host', () => {
+  it('getSharpPhotoUrl dispatches by host (board size: w1600)', () => {
     expect(getSharpPhotoUrl(DRIVE_URL)).toBe(
-      `https://lh3.googleusercontent.com/d/${DRIVE_ID}=w1200`
+      `https://lh3.googleusercontent.com/d/${DRIVE_ID}=w1600`
     );
-    expect(getSharpPhotoUrl(CLOUDINARY_URL)).toContain('w_1200,c_limit,q_auto,f_auto');
+    expect(getSharpPhotoUrl(CLOUDINARY_URL)).toContain('w_1600,c_limit,q_auto,f_auto');
     expect(getSharpPhotoUrl('https://example.com/photo.jpg')).toBe(
       'https://example.com/photo.jpg'
     );
