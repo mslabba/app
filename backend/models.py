@@ -175,6 +175,12 @@ class Event(BaseModel):
     logo_url: Optional[str] = None
     organizer_logo_url: Optional[str] = None
     banner_url: Optional[str] = None
+    # Display-board template (issue #95): one of midnight / emerald / royal.
+    # Defaults to midnight (the look the boards shipped with) for events
+    # created before this field existed. Set via
+    # PUT /auctions/{event_id}/board-theme only — the full-event PUT
+    # deliberately leaves it out so an event edit can never reset it.
+    board_theme: str = "midnight"
     created_at: str
     created_by: str
     organizer_name: Optional[str] = None
@@ -183,6 +189,12 @@ class Event(BaseModel):
     has_registration_limit: bool = False
     registration_limit: Optional[int] = None
     registration_form_config: Optional[Dict[str, Any]] = None
+
+
+class BoardThemeUpdate(BaseModel):
+    """Display-board template choice (issue #95)."""
+
+    board_theme: str
 
 # Category Models
 class CategoryCreate(BaseModel):

@@ -5,6 +5,7 @@ import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import PlayerSpinner from '@/components/PlayerSpinner';
 import { formatInr, usePublicLiveBoard } from '@/lib/publicLiveApi';
 import { formatTimer, useAuctionCountdown } from '@/lib/auctionTimer';
+import { getBoardTheme } from '@/lib/boardThemes';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
 import { cn } from '@/lib/utils';
 
@@ -35,6 +36,10 @@ export default function LivePlayerBoard() {
   const player = data?.player;
   const display = data?.display_state || 'no_player';
   const bid = auction.current_bid ?? player?.base_price;
+
+  // Display-board template (issue #95) — stored on the event, carried by
+  // the public payload; Midnight is the shipped look.
+  const theme = getBoardTheme(data?.event?.board_theme);
 
   useEffect(() => {
     if (bid == null) return;
@@ -136,6 +141,7 @@ export default function LivePlayerBoard() {
     <BroadcastShell
       event={data?.event}
       sponsors={data?.sponsors}
+      theme={theme}
       footerLeft={error ? `Warning: ${error}` : stateLabel[display] || display}
       footerRight={
         lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : undefined
@@ -229,7 +235,8 @@ export default function LivePlayerBoard() {
               <div className="relative mx-auto aspect-square h-full max-h-[min(42vh,380px)] w-full max-w-[min(42vh,380px)]">
                 {/* Soft entry ring */}
                 <div
-                  className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem] ring-2 ring-red-400/50"
+                  className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem]"
+                  style={{ boxShadow: `0 0 0 2px ${theme.ring}` }}
                   aria-hidden
                 />
                 <div className="block-photo-enter relative h-full w-full overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/15">
@@ -281,20 +288,28 @@ export default function LivePlayerBoard() {
 
               <div
                 className={cn(
-                  'block-fade-up rounded-2xl border border-white/10 bg-black/30 px-4 py-3 transition sm:px-6 sm:py-4',
-                  bidPulse && 'border-amber-400/50 ring-2 ring-amber-400/40'
+                  'block-fade-up rounded-2xl border border-white/10 bg-black/30 px-4 py-3 transition sm:px-6 sm:py-4'
                 )}
-                style={{ animationDelay: '0.28s' }}
+                style={{
+                  animationDelay: '0.28s',
+                  ...(bidPulse
+                    ? {
+                        borderColor: theme.accentBorder,
+                        boxShadow: `0 0 0 2px ${theme.accentGlow}`,
+                      }
+                    : null),
+                }}
               >
                 <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/45">
                   Current bid
                 </p>
                 <p
+                  key={bid}
                   className={cn(
-                    'font-black tabular-nums text-amber-300',
-                    'text-4xl sm:text-5xl md:text-6xl lg:text-7xl',
-                    bidPulse && 'text-amber-200'
+                    'block-bid-pop font-black tabular-nums',
+                    'text-4xl sm:text-5xl md:text-6xl lg:text-7xl'
                   )}
+                  style={{ color: theme.accent }}
                 >
                   {formatInr(bid)}
                 </p>
@@ -327,7 +342,10 @@ export default function LivePlayerBoard() {
                           className="flex justify-between gap-2 text-sm"
                         >
                           <span className="truncate text-white/75">{b.team_name || 'Team'}</span>
-                          <span className="shrink-0 font-bold tabular-nums text-amber-200">
+                          <span
+                            className="shrink-0 font-bold tabular-nums"
+                            style={{ color: theme.accent }}
+                          >
                             {formatInr(b.amount)}
                           </span>
                         </li>

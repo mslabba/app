@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from app.board_themes import normalize_board_theme
+
 
 def _public_sponsors(sponsors: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
@@ -37,6 +39,9 @@ def _public_event(event: dict[str, Any]) -> dict[str, Any]:
         "banner_url": event.get("banner_url"),
         "status": event.get("status"),
         "date": event.get("date"),
+        # Display-board template (issue #95); lenient — unknown/missing
+        # falls back to midnight so old events keep the shipped look.
+        "board_theme": normalize_board_theme(event.get("board_theme")),
     }
 
 

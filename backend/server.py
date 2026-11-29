@@ -19,6 +19,7 @@ from firebase_config import db, firebase_auth
 from firebase_admin import firestore
 from models import *
 from auth_middleware import verify_token, get_current_user, require_super_admin, require_team_admin, require_event_organizer
+from app.board_themes import BOARD_THEME_IDS
 from app.registration_form import (
     PHOTO_TOO_LARGE_MESSAGE,
     category_price,
@@ -1129,6 +1130,46 @@ async def update_auction(event_id: str, event_data: EventCreate, current_user: d
 
         db.collection('events').document(event_id).update(fields)
         return {"message": "Auction updated successfully"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.put("/auctions/{event_id}/board-theme")
+async def update_board_theme(event_id: str, payload: BoardThemeUpdate, current_user: dict = Depends(require_event_organizer)):
+    """Set the display-board template for an event (issue #95).
+
+    One of ``midnight`` / ``emerald`` / ``royal``; stored on the Event
+    record so both boards (organizer ``/display/:eventId`` and public
+    ``/live/:token/player``) pick it up on their next poll. Separate from
+    the full-event PUT so an event edit can never reset the choice.
+    Unknown ids are rejected (400) rather than silently coerced.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only update events you created"
+            )
+
+        theme = (payload.board_theme or "").strip().lower()
+        if theme not in BOARD_THEME_IDS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown board theme: {payload.board_theme!r}. Choose one of: {', '.join(BOARD_THEME_IDS)}"
+            )
+
+        if _USE_POSTGRES and _pg:
+            _pg.update_event(event_id, {"board_theme": theme})
+            return {"message": "Board theme updated successfully", "board_theme": theme}
+
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+
+        db.collection('events').document(event_id).update({"board_theme": theme})
+        return {"message": "Board theme updated successfully", "board_theme": theme}
 
     except HTTPException:
         raise

@@ -12,6 +12,7 @@ import { describeExtraFields } from '@/lib/registrationFormConfig';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import BroadcastShell from '@/components/broadcast/BroadcastShell';
 import PlayerSpinner from '@/components/PlayerSpinner';
+import { getBoardTheme } from '@/lib/boardThemes';
 import { cn } from '@/lib/utils';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -204,6 +205,10 @@ const AuctionDisplay = () => {
   const bidAmount =
     auctionState?.current_bid ?? currentPlayer?.base_price ?? currentPlayer?.current_price;
 
+  // Display-board template (issue #95) — stored on the event; Midnight is
+  // the look the board shipped with, so old events keep it.
+  const theme = getBoardTheme(event?.board_theme);
+
   // Light glow pulse on the bid card when the current bid moves (issue #83)
   useEffect(() => {
     if (bidAmount == null) return;
@@ -260,6 +265,7 @@ const AuctionDisplay = () => {
     <BroadcastShell
       event={event || { name: 'Live auction', logo_url: null }}
       sponsors={sponsors}
+      theme={theme}
       footerLeft="Display board"
       footerRight={lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : undefined}
     >
@@ -296,7 +302,10 @@ const AuctionDisplay = () => {
                 <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2">
                     <span className="flex items-center text-sm font-semibold text-white/80">
-                      <Trophy className="mr-1.5 h-4 w-4 text-red-300" />
+                      <Trophy
+                        className="mr-1.5 h-4 w-4"
+                        style={{ color: theme.accent }}
+                      />
                       On the block
                     </span>
                     {auctionState.player_number != null &&
@@ -334,7 +343,8 @@ const AuctionDisplay = () => {
                   <div className="flex min-h-0 items-center justify-center">
                     <div className="relative aspect-square h-full max-h-[min(40vh,320px)] w-full max-w-[min(40vh,320px)]">
                       <div
-                        className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem] ring-2 ring-red-400/50"
+                        className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem]"
+                        style={{ boxShadow: `0 0 0 2px ${theme.ring}` }}
                         aria-hidden
                       />
                       <div className="block-photo-enter relative h-full w-full overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/15">
@@ -401,15 +411,27 @@ const AuctionDisplay = () => {
 
                     <div
                       className={cn(
-                        'block-fade-up rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 sm:px-4 sm:py-3',
+                        'block-fade-up rounded-xl border px-3 py-2.5 sm:px-4 sm:py-3',
                         bidPulse && 'block-bid-glow'
                       )}
-                      style={{ animationDelay: '0.3s' }}
+                      style={{
+                        animationDelay: '0.3s',
+                        borderColor: theme.accentBorder,
+                        backgroundColor: theme.accentSoft,
+                        '--board-accent-glow': theme.accentGlow,
+                      }}
                     >
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-200/80">
+                      <p
+                        className="text-[10px] font-semibold uppercase tracking-[0.2em]"
+                        style={{ color: theme.accent }}
+                      >
                         Current bid
                       </p>
-                      <p className="text-4xl font-black tabular-nums text-amber-300 sm:text-5xl md:text-6xl">
+                      <p
+                        key={bidAmount}
+                        className="block-bid-pop text-4xl font-black tabular-nums sm:text-5xl md:text-6xl"
+                        style={{ color: theme.accent }}
+                      >
                         {formatCurrency(bidAmount)}
                       </p>
                       {auctionState.current_team_name && (
@@ -455,7 +477,10 @@ const AuctionDisplay = () => {
                                 )}
                                 <span className="truncate">{b.team_name || 'Team'}</span>
                               </span>
-                              <span className="shrink-0 font-bold tabular-nums text-amber-200">
+                              <span
+                                className="shrink-0 font-bold tabular-nums"
+                                style={{ color: theme.accent }}
+                              >
                                 {formatCurrency(b.amount)}
                               </span>
                             </li>

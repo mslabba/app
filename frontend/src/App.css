@@ -424,11 +424,13 @@ main button:hover, main a.card-hover:hover {
   animation: block-fade-up 0.5s ease-out both;
 }
 
-/* Light bid-change glow for the display board (issue #83) — a soft amber
-   ring that expands and fades once when the current bid moves. */
+/* Light bid-change glow for the display board (issue #83) — a soft
+   ring that expands and fades once when the current bid moves.
+   Colour comes from --board-accent-glow, set by the board theme
+   (issue #95); falls back to the original amber. */
 @keyframes block-bid-glow {
   0% {
-    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.45);
+    box-shadow: 0 0 0 0 var(--board-accent-glow, rgba(251, 191, 36, 0.45));
   }
   100% {
     box-shadow: 0 0 0 16px rgba(251, 191, 36, 0);
@@ -437,4 +439,34 @@ main button:hover, main a.card-hover:hover {
 
 .block-bid-glow {
   animation: block-bid-glow 0.6s ease-out both;
+}
+
+/* Subtle pop on the bid amount itself when the bid moves (issue #95).
+   The amount element is keyed by the bid value, so the animation replays
+   once per bid change. Kept small — this is an LED wall, not a slot
+   machine. */
+@keyframes block-bid-pop {
+  0% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.block-bid-pop {
+  animation: block-bid-pop 0.35s ease-out both;
+}
+
+/* Respect reduced-motion: LED walls loop all day, and the entry
+   animations are decoration, not information. */
+@media (prefers-reduced-motion: reduce) {
+  .block-enter,
+  .block-photo-enter,
+  .block-ring-pulse,
+  .block-fade-up,
+  .block-bid-glow,
+  .block-bid-pop {
+    animation: none;
+  }
 }

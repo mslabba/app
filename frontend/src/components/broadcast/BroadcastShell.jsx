@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { getBoardTheme } from '@/lib/boardThemes';
 
 /**
  * Fixed full-viewport broadcast chrome for OBS/vMix.
@@ -11,7 +12,9 @@ export default function BroadcastShell({
   sponsors,
   footerLeft,
   footerRight,
+  theme: themeProp,
 }) {
+  const theme = getBoardTheme(themeProp?.id || themeProp);
   const list = (sponsors || []).filter((s) => s && (s.logo_url || s.name));
   // Repeat so the ticker track is always wider than the screen, then duplicate for a seamless loop
   const reps = list.length ? Math.max(1, Math.ceil(8 / list.length)) : 0;
@@ -26,8 +29,7 @@ export default function BroadcastShell({
         className
       )}
       style={{
-        background:
-          'radial-gradient(ellipse 80% 60% at 50% 0%, rgba(176,16,32,0.35) 0%, transparent 55%), linear-gradient(160deg, #0a0809 0%, #1a1214 45%, #2a0e14 100%)',
+        background: theme.shellBackground,
       }}
     >
       {/* Header: event + sponsors */}

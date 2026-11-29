@@ -45,6 +45,7 @@ def event_to_dict(e) -> dict[str, Any]:
         "has_registration_limit": bool(e.has_registration_limit),
         "registration_limit": e.registration_limit,
         "registration_form_config": e.registration_form_config,
+        "board_theme": getattr(e, "board_theme", None) or "midnight",
     }
 
 

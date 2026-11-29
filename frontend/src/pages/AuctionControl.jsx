@@ -57,6 +57,7 @@ import {
   CheckCircle2,
   XCircle,
   MonitorPlay,
+  Palette,
   UserPlus,
   Settings,
   TrendingUp,
@@ -983,6 +984,16 @@ const AuctionControl = () => {
                 >
                   <Settings className="mr-1.5 h-4 w-4" />
                   Settings
+                </Button>
+              </Link>
+              <Link to={`/admin/display-board/${eventId}`}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                >
+                  <Palette className="mr-1.5 h-4 w-4" />
+                  Board style
                 </Button>
               </Link>
               <Button

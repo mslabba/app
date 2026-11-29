@@ -67,6 +67,10 @@ class Event(Base):
     has_registration_limit: Mapped[bool] = mapped_column(Boolean, default=False)
     registration_limit: Mapped[Optional[int]] = mapped_column(Integer)
     registration_form_config: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    # Display-board template (issue #95): midnight / emerald / royal.
+    board_theme: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="midnight", server_default="midnight"
+    )
     raw_firestore: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
 
     categories: Mapped[list["Category"]] = relationship(back_populates="event")
