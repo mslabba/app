@@ -15,6 +15,7 @@ import PlayerCard from '@/components/PlayerCard';
 import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
 import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
 import { mergeServerState } from '@/lib/auctionStateOptimistic';
+import { getBoardTheme } from '@/lib/boardThemes';
 import { cn } from '@/lib/utils';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -293,6 +294,10 @@ const AuctionDisplay = () => {
   const bidAmount =
     auctionState?.current_bid ?? currentPlayer?.base_price ?? currentPlayer?.current_price;
 
+  // Display-board template (issue #95) — stored on the event; Midnight is
+  // the look the board shipped with, so old events keep it.
+  const theme = getBoardTheme(event?.board_theme);
+
   // Light glow pulse on the bid card when the current bid moves (issue #83)
   useEffect(() => {
     if (bidAmount == null) return;
@@ -349,6 +354,7 @@ const AuctionDisplay = () => {
     <BroadcastShell
       event={event || { name: 'Live auction', logo_url: null }}
       sponsors={sponsors}
+      theme={theme}
       footerLeft="Display board"
       footerRight={lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : undefined}
     >
@@ -384,7 +390,10 @@ const AuctionDisplay = () => {
                 <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2">
                     <span className="flex items-center text-sm font-semibold text-white/80">
-                      <Trophy className="mr-1.5 h-4 w-4 text-red-300" />
+                      <Trophy
+                        className="mr-1.5 h-4 w-4"
+                        style={{ color: theme.accent }}
+                      />
                       On the block
                     </span>
                     {auctionState.player_number != null && (
@@ -458,7 +467,10 @@ const AuctionDisplay = () => {
                               )}
                               <span className="truncate">{b.team_name || 'Team'}</span>
                             </span>
-                            <span className="shrink-0 font-bold tabular-nums text-amber-200">
+                            <span
+                              className="shrink-0 font-bold tabular-nums"
+                              style={{ color: theme.accent }}
+                            >
                               {formatCurrency(b.amount)}
                             </span>
                           </li>

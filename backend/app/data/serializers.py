@@ -51,6 +51,7 @@ def event_to_dict(e) -> dict[str, Any]:
             else 1
         ),
         "player_card_config": getattr(e, "player_card_config", None),
+        "board_theme": getattr(e, "board_theme", None) or "midnight",
     }
 
 

@@ -5,6 +5,7 @@ import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import PlayerSpinner from '@/components/PlayerSpinner';
 import { formatInr, usePublicLiveBoard } from '@/lib/publicLiveApi';
 import { formatTimer, useAuctionCountdown } from '@/lib/auctionTimer';
+import { getBoardTheme } from '@/lib/boardThemes';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
 import { formatSerialLabel } from '@/utils/serialNumber';
 import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
@@ -38,6 +39,10 @@ export default function LivePlayerBoard() {
   const player = data?.player;
   const display = data?.display_state || 'no_player';
   const bid = auction.current_bid ?? player?.base_price;
+
+  // Display-board template (issue #95) — stored on the event, carried by
+  // the public payload; Midnight is the shipped look.
+  const theme = getBoardTheme(data?.event?.board_theme);
 
   useEffect(() => {
     if (bid == null) return;
@@ -137,6 +142,7 @@ export default function LivePlayerBoard() {
     <BroadcastShell
       event={data?.event}
       sponsors={data?.sponsors}
+      theme={theme}
       footerLeft={error ? `Warning: ${error}` : stateLabel[display] || display}
       footerRight={
         lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : undefined
@@ -250,7 +256,10 @@ export default function LivePlayerBoard() {
                       className="flex justify-between gap-2 text-sm"
                     >
                       <span className="truncate text-white/75">{b.team_name || 'Team'}</span>
-                      <span className="shrink-0 font-bold tabular-nums text-amber-200">
+                      <span
+                        className="shrink-0 font-bold tabular-nums"
+                        style={{ color: theme.accent }}
+                      >
                         {formatInr(b.amount)}
                       </span>
                     </li>
