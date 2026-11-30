@@ -2,8 +2,8 @@
  * Player-card PDF export (issue #92).
  *
  * Draws the SAME uploaded template the LED-wall card uses — dark navy
- * landscape 16:9 card, square photo frame with the serial on top of
- * the photo, category badge, big name, speciality, role pill,
+ * landscape 16:9 card, square photo frame with the serial above the
+ * photo, category badge, big name, speciality, role pill,
  * four-stat row, base price — honouring the organiser's
  * `player_card_config`. The serial passed in must be the STORED
  * serial_number (issue #91), already formatted zero-padded to three
@@ -101,8 +101,8 @@ export function drawPlayerCardOnPdf(doc, options) {
 
   // Photo: a square frame with a cyan border. The image is fitted
   // inside WITHOUT stretching (contain) — scaled to fit, centred, on
-  // a navy filler for whatever space is left. The serial rides on top
-  // of the photo in a cyan box.
+  // a navy filler for whatever space is left. The serial sits in a
+  // cyan box above the photo, never overlapping it.
   const sqSide = photoW;
   const sqX = x;
   const sqY = y + (height - sqSide) / 2;
@@ -146,14 +146,15 @@ export function drawPlayerCardOnPdf(doc, options) {
         { align: 'center' }
       );
     }
-    // Serial badge on top of the photo (in the square)
+    // Serial badge above the photo (in the space over the square),
+    // centred on it — never overlapping the image.
     if (cfg.showSerial && serial) {
       doc.setFontSize(8.5 * s);
       doc.setFont(undefined, 'bold');
       const bw = doc.getTextWidth(serial) + 4 * s;
       const bh = 6.5 * s;
-      const bx = sqX + 2 * s;
-      const by = sqY + 2 * s;
+      const bx = sqX + (sqSide - bw) / 2;
+      const by = Math.max(y + 1 * s, sqY - bh - 2 * s);
       doc.setFillColor(...CYAN);
       doc.roundedRect(bx, by, bw, bh, 1.2, 1.2, 'F');
       doc.setTextColor(...NAVY);
@@ -181,7 +182,7 @@ export function drawPlayerCardOnPdf(doc, options) {
     cy += 6 * s;
   }
 
-  // Category badge. The serial rides on the photo when the photo is
+  // Category badge. The serial sits above the photo when the photo is
   // shown; it only falls back to this row when there is no photo.
   const serialInContent = cfg.showSerial && serial && !cfg.showPhoto;
   if (serialInContent || (cfg.showCategory && categoryName)) {

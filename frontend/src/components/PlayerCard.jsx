@@ -25,10 +25,10 @@ const formatPrice = (amount) => {
  * The photo sits in a square frame with a cyan border and a soft glow
  * (the digital look) — `object-contain`, never stretched and never
  * cropped, on a navy filler so a portrait or landscape photo both fit.
- * The serial rides on top of the photo in a cyan box; it only falls
- * back to the content row when the photo is hidden. The player's
- * speciality (player.specialty) shows under the name whenever the
- * player has one.
+ * The serial sits in a cyan box above the photo, never overlapping it;
+ * it only falls back to the content row when the photo is hidden. The
+ * player's speciality (player.specialty) shows under the name whenever
+ * the player has one.
  *
  * Prices render in rupees (₹) — the app stores base/current prices in
  * rupees, where the template mock shows "PTS".
@@ -73,8 +73,8 @@ export default function PlayerCard({
   const showHeaderRow = cfg.showHeader || cfg.showLeagueBadge;
   const showPrices = (cfg.showBasePrice && basePrice != null) || (cfg.showCurrentBid && bid != null);
   const showPhoto = cfg.showPhoto;
-  // Serial rides on the photo when the photo is shown; it only falls
-  // back to the content row when there is no photo to put it on.
+  // Serial sits above the photo when the photo is shown; it only falls
+  // back to the content row when there is no photo to put it over.
   const serialOnPhoto = showPhoto && cfg.showSerial && serial != null;
   // Serve the photo at board size: a Drive w400 / untransformed original
   // upscales and looks soft in the card's photo slot. (Google never
@@ -112,7 +112,12 @@ export default function PlayerCard({
         style={{ fontSize: `clamp(9px, 1.35vw, ${baseFontMax}px)` }}
       >
         {showPhoto && (
-          <div className="relative flex h-full w-[30%] shrink-0 items-center justify-center px-[1.2%]">
+          <div className="relative flex h-full w-[30%] shrink-0 flex-col items-center justify-center gap-[0.6em] px-[1.2%]">
+            {serialOnPhoto && (
+              <span className="rounded-md bg-cyan-400 px-[0.6em] py-[0.3em] text-[0.95em] font-black leading-none text-[#041026] shadow-lg">
+                {serial}
+              </span>
+            )}
             <div className="relative aspect-square w-full overflow-hidden rounded-xl border-2 border-cyan-400/70 bg-[#0a1e4e] shadow-[0_0_28px_rgba(34,211,238,0.22)]">
               {sharpPhotoSrc ? (
                 <img
@@ -127,11 +132,6 @@ export default function PlayerCard({
                 <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#0a1e4e] to-[#040b26] text-[3.5em] font-black text-white/25">
                   {(player?.name || '?').charAt(0)}
                 </div>
-              )}
-              {serialOnPhoto && (
-                <span className="absolute left-[0.6em] top-[0.6em] rounded-md bg-cyan-400 px-[0.5em] py-[0.25em] text-[0.95em] font-black leading-none text-[#041026] shadow-lg">
-                  {serial}
-                </span>
               )}
             </div>
           </div>

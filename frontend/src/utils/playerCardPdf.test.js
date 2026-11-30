@@ -84,7 +84,7 @@ describe("drawPlayerCardOnPdf (issue #92)", () => {
     expect(texts).toContain('PowerAuction');
     // Card face drawn.
     expect(doc.calls.some(([m]) => m === 'roundedRect')).toBe(true);
-    // The serial is drawn once (on the photo), not duplicated in the content.
+    // The serial is drawn once (above the photo), not duplicated in the content.
     expect(texts.filter((t) => t === '027').length).toBe(1);
   });
 
@@ -104,6 +104,10 @@ describe("drawPlayerCardOnPdf (issue #92)", () => {
     // And it fits inside the square (photo column = 30% of the 93.5 card).
     expect(imgW).toBeLessThanOrEqual(93.5 * 0.3);
     expect(imgH).toBeLessThanOrEqual(93.5 * 0.3);
+    // The serial sits above the photo, never overlapping it: its text
+    // is higher (smaller y) than the image.
+    const serialText = doc.calls.find(([m, t]) => m === 'text' && t === '027');
+    expect(serialText[3]).toBeLessThan(images[0][4]);
   });
 
   it("shows the speciality under the name when the player has one", () => {

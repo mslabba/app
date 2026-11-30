@@ -116,12 +116,16 @@ describe('PlayerCard (issue #92)', () => {
     expect(html).toContain('border-cyan-400');
   });
 
-  it('shows the serial once, on top of the photo in a box', () => {
+  it('shows the serial once, above the photo in a box', () => {
     const html = renderCard({
       photoSrc: 'https://example.com/vikram.jpg',
     });
-    // The serial lives on the photo, not duplicated in the content.
+    // The serial sits above the photo, never overlapping it — so it
+    // appears before the photo in the markup, and only once.
     expect((html.match(/027/g) || []).length).toBe(1);
+    expect(html.indexOf('027')).toBeLessThan(
+      html.indexOf('https://example.com/vikram.jpg')
+    );
     expect(html).toContain('bg-cyan-400');
   });
 
