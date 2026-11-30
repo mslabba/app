@@ -31,8 +31,15 @@ const WHITE = [255, 255, 255];
 const MUTED = [180, 190, 210];
 
 /**
- * Grid for landscape 16:9 cards on a portrait A4 page: two cards
- * across, as many rows as fit under the page header.
+ * Grid for the export card on a portrait A4 page: two cards across,
+ * as many rows as fit under the page header.
+ *
+ * The export card is 4:3 landscape — deliberately NOT the board's
+ * 16:9. The board card is a wall display; the export card is a
+ * printed card, and at 16:9 the full content (name + speciality +
+ * role + stats + base price) is taller than the card, so the stats
+ * row and the base price overlapped. 4:3 gives the content room
+ * (6 cards per A4 page instead of 8).
  */
 export function computePlayerCardPdfGrid(pageWidth, pageHeight, options = {}) {
   const margin = options.margin ?? 10;
@@ -40,7 +47,7 @@ export function computePlayerCardPdfGrid(pageWidth, pageHeight, options = {}) {
   const marginTop = options.marginTop ?? 30;
   const cardsPerRow = 2;
   const cardWidth = (pageWidth - margin * 2 - (cardsPerRow - 1) * gap) / cardsPerRow;
-  const cardHeight = (cardWidth * 9) / 16;
+  const cardHeight = (cardWidth * 3) / 4;
   const rowsPerPage = Math.max(
     1,
     Math.floor((pageHeight - marginTop - margin + gap) / (cardHeight + gap))
@@ -64,9 +71,10 @@ function priceText(amount) {
 }
 
 /**
- * Draw one template card at (x, y) with the given width (height is
- * width * 9/16). `doc` is a jsPDF instance. `imageData` is a base64
- * data URL for the player photo (or null for the initial placeholder).
+ * Draw one export card at (x, y) with the given width (height is
+ * width * 3/4 — the export card is 4:3, not the board's 16:9).
+ * `doc` is a jsPDF instance. `imageData` is a base64 data URL for
+ * the player photo (or null for the initial placeholder).
  */
 export function drawPlayerCardOnPdf(doc, options) {
   const {
@@ -83,7 +91,7 @@ export function drawPlayerCardOnPdf(doc, options) {
   // NOTE: options.currentBid is accepted but intentionally ignored —
   // the export never shows the current bid (a live auction value).
   const cfg = normalizePlayerCardConfig(config);
-  const height = (width * 9) / 16;
+  const height = (width * 3) / 4;
   const s = width / 93.5; // scale: 1 at the A4 2-across card width
   const pad = 4 * s;
 
@@ -94,7 +102,7 @@ export function drawPlayerCardOnPdf(doc, options) {
   doc.setLineWidth(0.3);
   doc.roundedRect(x, y, width, height, 2, 2);
 
-  const photoW = cfg.showPhoto ? width * 0.3 : 0;
+  const photoW = cfg.showPhoto ? width * 0.35 : 0;
   const cx = x + photoW + pad;
   const contentW = width - photoW - pad * 2;
   const contentRight = x + width - pad;
@@ -103,9 +111,14 @@ export function drawPlayerCardOnPdf(doc, options) {
   // inside WITHOUT stretching (contain) — scaled to fit, centred, on
   // a navy filler for whatever space is left. The serial sits in a
   // cyan box above the photo, never overlapping it.
+  // The serial + photo form one group, centred vertically in the
+  // taller export card.
   const sqSide = photoW;
   const sqX = x;
-  const sqY = y + (height - sqSide) / 2;
+  const serialH = cfg.showSerial && serial ? 6.5 * s + 2 * s : 0;
+  const groupH = serialH + sqSide;
+  const groupY = y + (height - groupH) / 2;
+  const sqY = groupY + serialH;
   if (cfg.showPhoto) {
     // Frame: navy filler + cyan border
     doc.setFillColor(...NAVY_LIGHT);
@@ -146,7 +159,7 @@ export function drawPlayerCardOnPdf(doc, options) {
         { align: 'center' }
       );
     }
-    // Serial badge above the photo (in the space over the square),
+    // Serial badge above the photo (at the top of the group),
     // centred on it — never overlapping the image.
     if (cfg.showSerial && serial) {
       doc.setFontSize(8.5 * s);
@@ -154,7 +167,7 @@ export function drawPlayerCardOnPdf(doc, options) {
       const bw = doc.getTextWidth(serial) + 4 * s;
       const bh = 6.5 * s;
       const bx = sqX + (sqSide - bw) / 2;
-      const by = Math.max(y + 1 * s, sqY - bh - 2 * s);
+      const by = groupY;
       doc.setFillColor(...CYAN);
       doc.roundedRect(bx, by, bw, bh, 1.2, 1.2, 'F');
       doc.setTextColor(...NAVY);

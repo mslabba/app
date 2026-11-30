@@ -39,15 +39,17 @@ function drawnTexts(doc) {
 }
 
 describe("computePlayerCardPdfGrid (issue #92)", () => {
-  it("lays out landscape 16:9 cards, two across a portrait A4 page", () => {
+  it("lays out 4:3 export cards, two across a portrait A4 page", () => {
     // A4 portrait in mm: 210 x 297.
+    // The export card is 4:3 (not the board's 16:9) so the full
+    // content fits without the stats row and base price overlapping.
     const grid = computePlayerCardPdfGrid(210, 297);
     expect(grid.cardsPerRow).toBe(2);
     expect(grid.cardWidth).toBeCloseTo((210 - 20 - 3) / 2, 5);
-    expect(grid.cardHeight).toBeCloseTo((grid.cardWidth * 9) / 16, 5);
-    expect(grid.cardWidth / grid.cardHeight).toBeCloseTo(16 / 9, 5);
-    expect(grid.rowsPerPage).toBe(4);
-    expect(grid.cardsPerRow * grid.rowsPerPage).toBe(8);
+    expect(grid.cardHeight).toBeCloseTo((grid.cardWidth * 3) / 4, 5);
+    expect(grid.cardWidth / grid.cardHeight).toBeCloseTo(4 / 3, 5);
+    expect(grid.rowsPerPage).toBe(3);
+    expect(grid.cardsPerRow * grid.rowsPerPage).toBe(6);
   });
 });
 
@@ -101,9 +103,9 @@ describe("drawPlayerCardOnPdf (issue #92)", () => {
     const [, , , , , imgW, imgH] = images[0];
     // Contain: the 400x300 source keeps its 4:3 ratio inside the square.
     expect(imgW / imgH).toBeCloseTo(400 / 300, 5);
-    // And it fits inside the square (photo column = 30% of the 93.5 card).
-    expect(imgW).toBeLessThanOrEqual(93.5 * 0.3);
-    expect(imgH).toBeLessThanOrEqual(93.5 * 0.3);
+    // And it fits inside the square (photo column = 35% of the 93.5 card).
+    expect(imgW).toBeLessThanOrEqual(93.5 * 0.35);
+    expect(imgH).toBeLessThanOrEqual(93.5 * 0.35);
     // The serial sits above the photo, never overlapping it: its text
     // is higher (smaller y) than the image.
     const serialText = doc.calls.find(([m, t]) => m === 'text' && t === '027');
@@ -119,6 +121,27 @@ describe("drawPlayerCardOnPdf (issue #92)", () => {
       })
     );
     expect(drawnTexts(doc)).toContain('Right-arm fast bowler');
+  });
+
+  it("keeps the stats row and the base price apart when every field is present", () => {
+    const doc = fakeDoc();
+    drawPlayerCardOnPdf(
+      doc,
+      drawArgs({
+        player: { ...SAMPLE_CARD_PLAYER, specialty: 'Right-arm fast bowler' },
+      })
+    );
+    const texts = doc.calls.filter(([m]) => m === 'text');
+    const statValue = texts.find(([, t]) => t === '1,186');
+    const baseLabel = texts.find(([, t]) => t === 'BASE PRICE');
+    const basePrice = texts.find(([, t]) => t === '\u20B910,000');
+    // The base price label sits below the stats row's bottom edge:
+    // the stats value is at statsTop+5, the row bottom at statsTop+11,
+    // so the label must be at least 6 below the stats value. (At the
+    // old 16:9 height the label landed ON the stats numbers.)
+    expect(baseLabel[3] - statValue[3]).toBeGreaterThanOrEqual(6);
+    // And the base price stays inside the card (card bottom = y + height).
+    expect(basePrice[3]).toBeLessThan(30 + (93.5 * 3) / 4);
   });
 
   it("draws nothing for fields the organiser switched off", () => {
