@@ -2,11 +2,18 @@
  * Player-card PDF export (issue #92).
  *
  * Draws the SAME uploaded template the LED-wall card uses — dark navy
- * landscape 16:9 card, cyan serial box + category badge, big name,
- * role pill, four-stat row, base price / current bid in a blue box —
- * honouring the organiser's `player_card_config`. The serial passed
- * in must be the STORED serial_number (issue #91), already formatted
- * zero-padded to three digits by the caller.
+ * landscape 16:9 card, square photo frame with the serial on top of
+ * the photo, category badge, big name, speciality, role pill,
+ * four-stat row, base price — honouring the organiser's
+ * `player_card_config`. The serial passed in must be the STORED
+ * serial_number (issue #91), already formatted zero-padded to three
+ * digits by the caller.
+ *
+ * The photo is fitted into its square WITHOUT stretching (contain):
+ * it is scaled to fit inside the square, centred, on a navy filler
+ * for whatever space is left. The current bid is NOT shown in the
+ * export — it is a live auction value and does not belong on a
+ * printed card.
  *
  * Prices render in rupees (₹) — the app stores base/current prices
  * in rupees, where the template mock shows "PTS".
@@ -20,7 +27,6 @@ import { extractCardStats, normalizePlayerCardConfig } from '../lib/playerCardCo
 const NAVY = [4, 11, 38];
 const NAVY_LIGHT = [10, 30, 78];
 const CYAN = [34, 211, 238];
-const BLUE = [37, 99, 235];
 const WHITE = [255, 255, 255];
 const MUTED = [180, 190, 210];
 
@@ -73,8 +79,9 @@ export function drawPlayerCardOnPdf(doc, options) {
     leagueName,
     config,
     imageData,
-    currentBid,
   } = options;
+  // NOTE: options.currentBid is accepted but intentionally ignored —
+  // the export never shows the current bid (a live auction value).
   const cfg = normalizePlayerCardConfig(config);
   const height = (width * 9) / 16;
   const s = width / 93.5; // scale: 1 at the A4 2-across card width
@@ -92,27 +99,65 @@ export function drawPlayerCardOnPdf(doc, options) {
   const contentW = width - photoW - pad * 2;
   const contentRight = x + width - pad;
 
-  // Photo (left column) or initial placeholder
+  // Photo: a square frame with a cyan border. The image is fitted
+  // inside WITHOUT stretching (contain) — scaled to fit, centred, on
+  // a navy filler for whatever space is left. The serial rides on top
+  // of the photo in a cyan box.
+  const sqSide = photoW;
+  const sqX = x;
+  const sqY = y + (height - sqSide) / 2;
   if (cfg.showPhoto) {
+    // Frame: navy filler + cyan border
+    doc.setFillColor(...NAVY_LIGHT);
+    doc.roundedRect(sqX, sqY, sqSide, sqSide, 2, 2, 'F');
+    doc.setDrawColor(...CYAN);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(sqX, sqY, sqSide, sqSide, 2, 2);
+    let drewPhoto = false;
     if (imageData) {
       try {
-        doc.addImage(imageData, 'JPEG', x, y, photoW, height);
+        const props = doc.getImageProperties(imageData);
+        const inset = 1.5 * s;
+        const avail = sqSide - inset * 2;
+        const scale = Math.min(avail / props.width, avail / props.height);
+        const dw = props.width * scale;
+        const dh = props.height * scale;
+        doc.addImage(
+          imageData,
+          'JPEG',
+          sqX + (sqSide - dw) / 2,
+          sqY + (sqSide - dh) / 2,
+          dw,
+          dh
+        );
+        drewPhoto = true;
       } catch (e) {
         // fall through to the placeholder
       }
     }
-    if (!imageData) {
-      doc.setFillColor(...NAVY_LIGHT);
-      doc.rect(x, y, photoW, height, 'F');
+    if (!drewPhoto) {
       doc.setTextColor(...WHITE);
       doc.setFontSize(16 * s);
       doc.setFont(undefined, 'bold');
       doc.text(
         (player?.name || '?').charAt(0).toUpperCase(),
-        x + photoW / 2,
-        y + height / 2 + 2 * s,
+        sqX + sqSide / 2,
+        sqY + sqSide / 2 + 2 * s,
         { align: 'center' }
       );
+    }
+    // Serial badge on top of the photo (in the square)
+    if (cfg.showSerial && serial) {
+      doc.setFontSize(8.5 * s);
+      doc.setFont(undefined, 'bold');
+      const bw = doc.getTextWidth(serial) + 4 * s;
+      const bh = 6.5 * s;
+      const bx = sqX + 2 * s;
+      const by = sqY + 2 * s;
+      doc.setFillColor(...CYAN);
+      doc.roundedRect(bx, by, bw, bh, 1.2, 1.2, 'F');
+      doc.setTextColor(...NAVY);
+      doc.text(serial, bx + bw / 2, by + bh - 2 * s, { align: 'center' });
     }
   }
 
@@ -136,11 +181,13 @@ export function drawPlayerCardOnPdf(doc, options) {
     cy += 6 * s;
   }
 
-  // Serial (cyan box) + category badge
-  if ((cfg.showSerial && serial) || (cfg.showCategory && categoryName)) {
+  // Category badge. The serial rides on the photo when the photo is
+  // shown; it only falls back to this row when there is no photo.
+  const serialInContent = cfg.showSerial && serial && !cfg.showPhoto;
+  if (serialInContent || (cfg.showCategory && categoryName)) {
     const badgeH = 6.5 * s;
     let bx = cx;
-    if (cfg.showSerial && serial) {
+    if (serialInContent) {
       doc.setFontSize(8.5 * s);
       doc.setFont(undefined, 'bold');
       const w = doc.getTextWidth(serial) + 4 * s;
@@ -178,6 +225,16 @@ export function drawPlayerCardOnPdf(doc, options) {
       maxWidth: contentW,
     });
     cy += size * 0.45 + 2.5 * s;
+  }
+
+  // Speciality — shown under the name when the player has one
+  const specialty = player?.specialty || player?.speciality || null;
+  if (specialty) {
+    doc.setTextColor(...CYAN);
+    doc.setFontSize(7 * s);
+    doc.setFont(undefined, 'bold');
+    doc.text(String(specialty), cx, cy + 2.5 * s, { maxWidth: contentW });
+    cy += 7 * s;
   }
 
   // Role pill
@@ -222,36 +279,20 @@ export function drawPlayerCardOnPdf(doc, options) {
     cy += rowH + 2.5 * s;
   }
 
-  // Prices: base price | current bid (blue box)
+  // Prices: base price only. The current bid is a live auction value
+  // and is never printed on a card.
   const base = cfg.showBasePrice ? priceText(player?.base_price) : null;
-  const bid = cfg.showCurrentBid ? priceText(currentBid) : null;
-  if (base != null || bid != null) {
+  if (base != null) {
     const rowH = 10.5 * s;
     const rowY = Math.min(cy, y + height - rowH - 2.5 * s);
-    let px = cx;
-    if (base != null) {
-      doc.setTextColor(...MUTED);
-      doc.setFontSize(5.5 * s);
-      doc.setFont(undefined, 'bold');
-      doc.text('BASE PRICE', px, rowY + 3 * s);
-      doc.setTextColor(...WHITE);
-      doc.setFontSize(9.5 * s);
-      doc.setFont(undefined, 'bold');
-      doc.text(base, px, rowY + 7.5 * s);
-      px += Math.max(doc.getTextWidth(base), doc.getTextWidth('BASE PRICE')) + 6 * s;
-    }
-    if (bid != null) {
-      const bidW = contentRight - px;
-      if (bidW > 10 * s) {
-        doc.setFillColor(...BLUE);
-        doc.roundedRect(px, rowY, bidW, rowH, 1, 1, 'F');
-        doc.setTextColor(...WHITE);
-        doc.setFontSize(5.5 * s);
-        doc.setFont(undefined, 'bold');
-        doc.text('CURRENT BID', px + 2.5 * s, rowY + 3 * s);
-        doc.setFontSize(9.5 * s);
-        doc.text(bid, px + 2.5 * s, rowY + 7.5 * s);
-      }
-    }
+    const px = cx;
+    doc.setTextColor(...MUTED);
+    doc.setFontSize(5.5 * s);
+    doc.setFont(undefined, 'bold');
+    doc.text('BASE PRICE', px, rowY + 3 * s);
+    doc.setTextColor(...WHITE);
+    doc.setFontSize(9.5 * s);
+    doc.setFont(undefined, 'bold');
+    doc.text(base, px, rowY + 7.5 * s);
   }
 }

@@ -29,6 +29,8 @@ function fakeDoc() {
     setFont: record('setFont'),
     getTextWidth: (text) => String(text).length * 2,
     splitTextToSize: (text) => [String(text)],
+    // Landscape 400x300 source: the contain-fit must keep that ratio.
+    getImageProperties: () => ({ width: 400, height: 300 }),
   };
 }
 
@@ -64,7 +66,7 @@ describe("drawPlayerCardOnPdf (issue #92)", () => {
     ...overrides,
   });
 
-  it("draws the template card: serial, name, stats and prices", () => {
+  it("draws the template card: serial, name, stats and base price (no current bid)", () => {
     const doc = fakeDoc();
     drawPlayerCardOnPdf(doc, drawArgs());
     const texts = drawnTexts(doc);
@@ -76,10 +78,43 @@ describe("drawPlayerCardOnPdf (issue #92)", () => {
     expect(texts).toContain('142.6');
     expect(texts).toContain('STRIKE RATE');
     expect(texts).toContain('\u20B910,000');
-    expect(texts).toContain('\u20B924,000');
+    // The export never prints the current bid (a live auction value).
+    expect(texts).not.toContain('\u20B924,000');
+    expect(texts).not.toContain('CURRENT BID');
     expect(texts).toContain('PowerAuction');
     // Card face drawn.
     expect(doc.calls.some(([m]) => m === 'roundedRect')).toBe(true);
+    // The serial is drawn once (on the photo), not duplicated in the content.
+    expect(texts.filter((t) => t === '027').length).toBe(1);
+  });
+
+  it("fits the photo into its square without stretching it", () => {
+    const doc = fakeDoc();
+    // A tiny 1x1 JPEG data URL: the fake getImageProperties above
+    // supplies the 400x300 intrinsic size for the fit math.
+    const imageData =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
+    drawPlayerCardOnPdf(doc, drawArgs({ imageData }));
+    const images = doc.calls.filter(([m]) => m === 'addImage');
+    expect(images.length).toBe(1);
+    // addImage(imageData, 'JPEG', x, y, w, h)
+    const [, , , , , imgW, imgH] = images[0];
+    // Contain: the 400x300 source keeps its 4:3 ratio inside the square.
+    expect(imgW / imgH).toBeCloseTo(400 / 300, 5);
+    // And it fits inside the square (photo column = 30% of the 93.5 card).
+    expect(imgW).toBeLessThanOrEqual(93.5 * 0.3);
+    expect(imgH).toBeLessThanOrEqual(93.5 * 0.3);
+  });
+
+  it("shows the speciality under the name when the player has one", () => {
+    const doc = fakeDoc();
+    drawPlayerCardOnPdf(
+      doc,
+      drawArgs({
+        player: { ...SAMPLE_CARD_PLAYER, specialty: 'Right-arm fast bowler' },
+      })
+    );
+    expect(drawnTexts(doc)).toContain('Right-arm fast bowler');
   });
 
   it("draws nothing for fields the organiser switched off", () => {

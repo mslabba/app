@@ -242,6 +242,7 @@ export default function LivePlayerBoard() {
                 config={normalizePlayerCardConfig(data?.event?.player_card_config)}
                 photoSrc={photoSrc}
                 bidPulse={bidPulse}
+                hideHeader
               />
             </div>
 

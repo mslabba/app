@@ -103,4 +103,44 @@ describe('PlayerCard (issue #92)', () => {
     const defaultHtml = renderCard();
     expect(defaultHtml).toContain('clamp(9px, 1.35vw, 16px)');
   });
+
+  it('fits the photo in a square frame without stretching it', () => {
+    const html = renderCard({
+      photoSrc: 'https://example.com/vikram.jpg',
+    });
+    // Contain, not cover: the whole photo shows, never stretched or
+    // cropped, on the navy filler inside a bordered square.
+    expect(html).toContain('object-contain');
+    expect(html).not.toContain('object-cover');
+    expect(html).toContain('aspect-square');
+    expect(html).toContain('border-cyan-400');
+  });
+
+  it('shows the serial once, on top of the photo in a box', () => {
+    const html = renderCard({
+      photoSrc: 'https://example.com/vikram.jpg',
+    });
+    // The serial lives on the photo, not duplicated in the content.
+    expect((html.match(/027/g) || []).length).toBe(1);
+    expect(html).toContain('bg-cyan-400');
+  });
+
+  it('shows the speciality under the name when the player has one', () => {
+    const html = renderCard({
+      player: { ...SAMPLE_CARD_PLAYER, specialty: 'Right-arm fast bowler' },
+    });
+    expect(html).toContain('Right-arm fast bowler');
+    // And nothing extra when the player has none.
+    expect(renderCard()).not.toContain('Right-arm fast bowler');
+  });
+
+  it('hideHeader drops the card header (the boards put the logos in a page header)', () => {
+    const html = renderCard({ hideHeader: true });
+    expect(html).not.toContain('PowerAuction');
+    expect(html).not.toContain('/images/sports/logo-final.png');
+    expect(html).not.toContain('FASHION PREMIER LEAGUE');
+    // The card itself still shows.
+    expect(html).toContain('ARJUN NAIR');
+    expect(html).toContain('027');
+  });
 });

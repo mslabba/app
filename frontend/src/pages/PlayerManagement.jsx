@@ -17,7 +17,7 @@ import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import ImageUpload from '@/components/ImageUpload';
 import DocumentUpload from '@/components/DocumentUpload';
-import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { convertGoogleDriveUrl, getSharpPhotoUrl } from '@/utils/imageUtils';
 import { formatSerialNumber } from '@/utils/serialNumber';
 import { computePlayerCardPdfGrid, drawPlayerCardOnPdf } from '@/utils/playerCardPdf';
 import jsPDF from 'jspdf';
@@ -552,8 +552,9 @@ const PlayerManagement = () => {
         const player = playersToExport[i];
         if (player.photo_url) {
           try {
-            // Use smaller image size to reduce load
-            const convertedUrl = convertGoogleDriveUrl(player.photo_url).replace('=w400', '=w200');
+            // Load the best-size photo: the export prints it large, so
+            // the old w200 source looked soft and stretched.
+            const convertedUrl = getSharpPhotoUrl(player.photo_url);
             const imageData = await loadImageAsBase64(convertedUrl);
             imageCache[player.id] = imageData;
 

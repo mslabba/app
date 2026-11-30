@@ -309,7 +309,7 @@ const AuctionDisplay = () => {
 
   return (
     <div
-      className="relative flex h-screen w-full items-center justify-center overflow-hidden"
+      className="relative flex h-screen w-full flex-col overflow-hidden"
       style={{ background: theme.shellBackground }}
     >
       {showSpin && latchedSpin && (
@@ -331,30 +331,59 @@ const AuctionDisplay = () => {
           playerNumber={soldFlash.playerNumber}
         />
       )}
-      {currentPlayer && auctionState ? (
-        <div
-          key={currentPlayer.id || currentPlayer.name}
-          className="block-enter w-[min(96vw,170.67vh)]"
-        >
-          <PlayerCard
-            player={currentPlayer}
-            leagueName={event?.name}
-            leagueLogoUrl={event?.logo_url}
-            categoryName={categoryName}
-            currentBid={bidAmount}
-            config={normalizePlayerCardConfig(event?.player_card_config)}
-            photoSrc={photoSrc}
-            bidPulse={bidPulse}
-            baseFontMax={32}
+      {/* Page header: PowerAuction top-left, event top-right. The card
+          hides its own header (hideHeader) so the logos sit at the top
+          of the page, not in the middle of it. */}
+      <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <span className="flex items-center gap-2.5 text-xl font-black tracking-tight text-white sm:text-2xl">
+          <img
+            src="/images/sports/logo-final.png"
+            alt=""
+            className="h-9 w-9 shrink-0 object-contain sm:h-10 sm:w-10"
           />
-        </div>
-      ) : (
-        <div className="text-center">
-          <Trophy className="mx-auto mb-3 h-12 w-12 text-white/30" />
-          <p className="text-xl text-white/70">No active player</p>
-          <p className="mt-1 text-sm text-white/45">Waiting for the next player…</p>
-        </div>
-      )}
+          PowerAuction
+        </span>
+        {event?.name && (
+          <span className="flex min-w-0 items-center gap-2.5 text-base font-bold uppercase tracking-wider text-white/90 sm:text-lg">
+            {event?.logo_url && (
+              <img
+                src={convertGoogleDriveUrl(event.logo_url)}
+                alt=""
+                className="h-9 w-9 shrink-0 rounded object-cover sm:h-10 sm:w-10"
+              />
+            )}
+            <span className="truncate">{event.name}</span>
+          </span>
+        )}
+      </header>
+      <div className="relative flex min-h-0 flex-1 items-center justify-center p-4">
+        {currentPlayer && auctionState ? (
+          <div
+            key={currentPlayer.id || currentPlayer.name}
+            className="block-enter"
+            style={{ width: 'min(94vw, calc((100vh - 6rem) * 16 / 9))' }}
+          >
+            <PlayerCard
+              player={currentPlayer}
+              leagueName={event?.name}
+              leagueLogoUrl={event?.logo_url}
+              categoryName={categoryName}
+              currentBid={bidAmount}
+              config={normalizePlayerCardConfig(event?.player_card_config)}
+              photoSrc={photoSrc}
+              bidPulse={bidPulse}
+              baseFontMax={32}
+              hideHeader
+            />
+          </div>
+        ) : (
+          <div className="text-center">
+            <Trophy className="mx-auto mb-3 h-12 w-12 text-white/30" />
+            <p className="text-xl text-white/70">No active player</p>
+            <p className="mt-1 text-sm text-white/45">Waiting for the next player…</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 

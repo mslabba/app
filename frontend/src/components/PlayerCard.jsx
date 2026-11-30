@@ -15,12 +15,20 @@ const formatPrice = (amount) => {
  * Player card from the uploaded template (issue #92).
  *
  * Dark navy landscape 16:9 card: PowerAuction header top-left, league
- * badge top-right, serial in a cyan rounded box + category badge, big
- * name, role pill, four-stat row, base price / current bid in a blue
- * box. Which fields show is driven by `config` — the same config the
- * organiser sets in Event Settings, and the same one the PDF export
- * uses. The serial is the STORED serial_number (issue #91), formatted
- * zero-padded to three digits; it is never recomputed here.
+ * badge top-right, big name, role pill, four-stat row, base price /
+ * current bid in a blue box. Which fields show is driven by `config` —
+ * the same config the organiser sets in Event Settings, and the same
+ * one the PDF export uses. The serial is the STORED serial_number
+ * (issue #91), formatted zero-padded to three digits; it is never
+ * recomputed here.
+ *
+ * The photo sits in a square frame with a cyan border and a soft glow
+ * (the digital look) — `object-contain`, never stretched and never
+ * cropped, on a navy filler so a portrait or landscape photo both fit.
+ * The serial rides on top of the photo in a cyan box; it only falls
+ * back to the content row when the photo is hidden. The player's
+ * speciality (player.specialty) shows under the name whenever the
+ * player has one.
  *
  * Prices render in rupees (₹) — the app stores base/current prices in
  * rupees, where the template mock shows "PTS".
@@ -33,6 +41,11 @@ const formatPrice = (amount) => {
  * `leagueLogoUrl` is the event/auction logo, shown next to the league
  * name on the top-right when the league badge is enabled. The
  * PowerAuction logo (top-left) is the app's own mark.
+ *
+ * `hideHeader` drops the card's own header row — the display boards
+ * pass it, because they put PowerAuction (top-left) and the event
+ * (top-right) in a page header above the card instead of in the
+ * middle of the page.
  */
 export default function PlayerCard({
   player,
@@ -44,6 +57,7 @@ export default function PlayerCard({
   photoSrc,
   bidPulse = false,
   baseFontMax = 16,
+  hideHeader = false,
   className,
 }) {
   const cfg = normalizePlayerCardConfig(config);
@@ -51,13 +65,21 @@ export default function PlayerCard({
   const serial = formatSerialNumber(player?.serial_number);
   const category = categoryName ?? player?.category_name;
   const role = player?.position;
+  const specialty = Array.isArray(player?.specialities)
+    ? player.specialities.filter(Boolean).join(', ')
+    : player?.specialty || player?.speciality || player?.specialities || null;
   const basePrice = formatPrice(player?.base_price);
   const bid = formatPrice(currentBid ?? player?.current_price ?? player?.sold_price);
   const showHeaderRow = cfg.showHeader || cfg.showLeagueBadge;
   const showPrices = (cfg.showBasePrice && basePrice != null) || (cfg.showCurrentBid && bid != null);
   const showPhoto = cfg.showPhoto;
+  // Serial rides on the photo when the photo is shown; it only falls
+  // back to the content row when there is no photo to put it on.
+  const serialOnPhoto = showPhoto && cfg.showSerial && serial != null;
   // Serve the photo at board size: a Drive w400 / untransformed original
-  // upscales and looks soft in the card's ~600px+ photo slot.
+  // upscales and looks soft in the card's photo slot. (Google never
+  // serves wider than the original, so a big size never invents detail
+  // — it just stops throwing the original's detail away.)
   const sharpPhotoSrc = getSharpPhotoUrl(photoSrc);
   const sharpLeagueLogo = leagueLogoUrl
     ? convertGoogleDriveUrl(leagueLogoUrl)
@@ -85,35 +107,38 @@ export default function PlayerCard({
         className="pointer-events-none absolute -bottom-40 -right-16 h-96 w-96 rotate-45 bg-cyan-500/15 blur-3xl"
       />
 
-      <div className="relative flex h-full">
+      <div
+        className="relative flex h-full"
+        style={{ fontSize: `clamp(9px, 1.35vw, ${baseFontMax}px)` }}
+      >
         {showPhoto && (
-          <div className="relative h-full w-[26%] shrink-0 overflow-hidden">
-            {sharpPhotoSrc ? (
-              <img
-                src={sharpPhotoSrc}
-                alt=""
-                className="h-full w-full object-cover"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none';
-                }}
-              />
-            ) : (
-              <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#0a1e4e] to-[#040b26] text-6xl font-black text-white/25">
-                {(player?.name || '?').charAt(0)}
-              </div>
-            )}
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-r from-transparent to-[#040b26]"
-            />
+          <div className="relative flex h-full w-[30%] shrink-0 items-center justify-center px-[1.2%]">
+            <div className="relative aspect-square w-full overflow-hidden rounded-xl border-2 border-cyan-400/70 bg-[#0a1e4e] shadow-[0_0_28px_rgba(34,211,238,0.22)]">
+              {sharpPhotoSrc ? (
+                <img
+                  src={sharpPhotoSrc}
+                  alt=""
+                  className="h-full w-full object-contain"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#0a1e4e] to-[#040b26] text-[3.5em] font-black text-white/25">
+                  {(player?.name || '?').charAt(0)}
+                </div>
+              )}
+              {serialOnPhoto && (
+                <span className="absolute left-[0.6em] top-[0.6em] rounded-md bg-cyan-400 px-[0.5em] py-[0.25em] text-[0.95em] font-black leading-none text-[#041026] shadow-lg">
+                  {serial}
+                </span>
+              )}
+            </div>
           </div>
         )}
 
-        <div
-          className="flex min-w-0 flex-1 flex-col justify-center gap-[0.45em] px-[4%] py-[3%]"
-          style={{ fontSize: `clamp(9px, 1.35vw, ${baseFontMax}px)` }}
-        >
-          {showHeaderRow && (
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-[0.45em] px-[4%] py-[3%]">
+          {showHeaderRow && !hideHeader && (
             <div className="flex items-center justify-between gap-2">
               {cfg.showHeader ? (
                 <span className="flex items-center gap-2 text-[1.25em] font-black tracking-tight text-white">
@@ -157,9 +182,9 @@ export default function PlayerCard({
             </div>
           )}
 
-          {(cfg.showSerial && serial != null) || (cfg.showCategory && category) ? (
+          {((cfg.showSerial && serial != null && !serialOnPhoto) || (cfg.showCategory && category)) ? (
             <div className="flex flex-wrap items-center gap-2">
-              {cfg.showSerial && serial != null && (
+              {cfg.showSerial && serial != null && !serialOnPhoto && (
                 <span className="rounded-lg border-2 border-cyan-400 px-2 py-0.5 text-[1.5em] font-black leading-none text-cyan-300">
                   {serial}
                 </span>
@@ -176,6 +201,12 @@ export default function PlayerCard({
             <h2 className="truncate text-[2.6em] font-black uppercase leading-none tracking-tight">
               {player.name}
             </h2>
+          )}
+
+          {specialty && (
+            <p className="truncate text-[1.05em] font-semibold text-cyan-200/90">
+              {specialty}
+            </p>
           )}
 
           {cfg.showRole && role && (
