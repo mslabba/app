@@ -1,13 +1,37 @@
-import { useMemo } from 'react';
-import { formatInr } from '@/lib/publicLiveApi';
-import { formatSerialLabel } from '@/utils/serialNumber';
-import { cn } from '@/lib/utils';
-import { X, Sparkles, Trophy } from 'lucide-react';
+// Relative imports (not `@/…`): this component is covered by Jest
+// tests, and the repo's Jest config does not map the `@/` webpack
+// alias.
+import { formatSerialLabel } from '../../utils/serialNumber';
+import { getSharpPhotoUrl } from '../../utils/imageUtils';
+import { cn } from '../../lib/utils';
+import { Shield, X } from 'lucide-react';
+
+const formatPrice = (amount) => {
+  if (amount == null || Number.isNaN(Number(amount))) return null;
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  }).format(Number(amount));
+};
 
 /**
- * Full-screen SOLD / UNSOLD celebration for broadcast + control.
- * Light visual effects (particles, confetti, rings, stamp, shimmer) — no harsh flashing.
- * Pass onDismiss on auction control so the operator can close it manually.
+ * Full-screen SOLD / UNSOLD overlay for the display boards + control.
+ *
+ * Clean two-column layout matching the board mockups: the stored
+ * serial in a cyan box above a square photo frame on the left, and
+ * the player name, huge SOLD / UNSOLD word, team and price on the
+ * right over diagonal blue stripes.
+ *
+ * The photo keeps the PlayerCard frame treatment — a square with a
+ * cyan border and a soft glow, `object-contain` (never stretched,
+ * never cropped) on a navy filler. The serial sits in its cyan box
+ * above the frame, never overlapping it. Callers pass the RAW photo
+ * URL; it is sharpened here via `getSharpPhotoUrl` (Drive w1600 /
+ * Cloudinary w1600 / passthrough).
+ *
+ * Pass onDismiss on auction control so the operator can close it
+ * manually; the boards render it without onDismiss.
  */
 export default function SoldOverlay({
   type = 'sold',
@@ -16,151 +40,42 @@ export default function SoldOverlay({
   price,
   photoUrl,
   playerNumber,
+  teamLogoUrl,
   className,
   onDismiss,
 }) {
   const isSold = type === 'sold';
-
-  // Burst particles from center
-  const particles = useMemo(() => {
-    const colors = isSold
-      ? ['#34d399', '#fbbf24', '#f472b6', '#60a5fa', '#a78bfa', '#f87171', '#ffffff']
-      : ['#94a3b8', '#cbd5e1', '#64748b', '#e2e8f0'];
-    return Array.from({ length: isSold ? 32 : 12 }, (_, i) => {
-      const angle = (i / 32) * Math.PI * 2 + (i % 3) * 0.35;
-      const dist = 130 + (i % 7) * 42;
-      return {
-        id: i,
-        color: colors[i % colors.length],
-        size: 6 + (i % 5) * 2,
-        dx: `${Math.cos(angle) * dist}px`,
-        dy: `${Math.sin(angle) * dist - 50}px`,
-        rot: `${(i * 47) % 360}deg`,
-        delay: `${(i % 10) * 0.035}s`,
-        shape: i % 3 === 0 ? 'round' : 'rect',
-      };
-    });
-  }, [isSold]);
-
-  // Falling confetti stream (sold only)
-  const confetti = useMemo(() => {
-    if (!isSold) return [];
-    const colors = ['#34d399', '#fbbf24', '#f472b6', '#60a5fa', '#a78bfa', '#f87171', '#fde68a', '#fff'];
-    return Array.from({ length: 36 }, (_, i) => ({
-      id: `c-${i}`,
-      color: colors[i % colors.length],
-      left: `${(i * 2.7 + (i % 5) * 3) % 100}%`,
-      size: 5 + (i % 4) * 2,
-      delay: `${(i % 12) * 0.08}s`,
-      duration: `${2.2 + (i % 6) * 0.25}s`,
-      drift: `${((i % 7) - 3) * 18}px`,
-      spin: `${360 + (i % 5) * 120}deg`,
-      shape: i % 4 === 0 ? 'round' : i % 4 === 1 ? 'tall' : 'wide',
-    }));
-  }, [isSold]);
+  const serialLabel = formatSerialLabel(playerNumber);
+  const sharpPhotoUrl = getSharpPhotoUrl(photoUrl);
+  const formattedPrice = isSold ? formatPrice(price) : null;
 
   return (
     <div
       className={cn(
-        'absolute inset-0 z-40 flex flex-col items-center justify-center overflow-hidden',
-        isSold ? 'bg-black/60' : 'bg-black/55',
-        'backdrop-blur-[3px]',
+        'absolute inset-0 z-40 overflow-hidden bg-[#040b26] text-white',
         onDismiss ? 'pointer-events-auto' : 'pointer-events-none',
         className
       )}
+      style={{
+        background:
+          'linear-gradient(115deg, #040b26 0%, #071638 55%, #0a1e4e 100%)',
+      }}
       role="status"
       aria-live="assertive"
     >
-      {/* Soft camera flash — light, not harsh */}
-      {isSold && (
-        <div
-          className="sold-soft-flash pointer-events-none absolute inset-0 z-[1] bg-white"
-          aria-hidden
-        />
-      )}
-
-      {/* Ambient glow + expanding rings */}
-      {isSold && (
-        <>
-          <div
-            className="sold-glow pointer-events-none absolute left-1/2 top-1/2 h-[min(70vmin,520px)] w-[min(70vmin,520px)] rounded-full"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(52,211,153,0.5) 0%, rgba(251,191,36,0.22) 42%, transparent 72%)',
-            }}
-            aria-hidden
-          />
-          <div
-            className="sold-ring pointer-events-none absolute left-1/2 top-1/2 h-36 w-36 rounded-full border-2 border-emerald-400/55"
-            aria-hidden
-          />
-          <div
-            className="sold-ring pointer-events-none absolute left-1/2 top-1/2 h-36 w-36 rounded-full border border-amber-300/45"
-            style={{ animationDelay: '0.3s' }}
-            aria-hidden
-          />
-          <div
-            className="sold-ring pointer-events-none absolute left-1/2 top-1/2 h-36 w-36 rounded-full border border-white/30"
-            style={{ animationDelay: '0.6s' }}
-            aria-hidden
-          />
-          <div
-            className="sold-ring pointer-events-none absolute left-1/2 top-1/2 h-36 w-36 rounded-full border border-pink-300/25"
-            style={{ animationDelay: '0.9s' }}
-            aria-hidden
-          />
-        </>
-      )}
-
-      {/* Falling confetti */}
-      {isSold && (
-        <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden" aria-hidden>
-          {confetti.map((c) => (
-            <span
-              key={c.id}
-              className="sold-confetti absolute top-0 block"
-              style={{
-                left: c.left,
-                width: c.shape === 'tall' ? c.size * 0.4 : c.size,
-                height: c.shape === 'wide' ? c.size * 0.4 : c.size,
-                borderRadius: c.shape === 'round' ? '999px' : '1px',
-                background: c.color,
-                boxShadow: `0 0 6px ${c.color}`,
-                animationDelay: c.delay,
-                animationDuration: c.duration,
-                '--drift': c.drift,
-                '--spin': c.spin,
-              }}
-            />
-          ))}
-        </div>
-      )}
-
-      {/* Burst particles from center */}
+      {/* Diagonal blue stripes on the right side, as in the mockup */}
       <div
-        className="pointer-events-none absolute left-1/2 top-[42%] z-[3] h-0 w-0"
         aria-hidden
-      >
-        {particles.map((p) => (
-          <span
-            key={p.id}
-            className="sold-float absolute block"
-            style={{
-              width: p.size,
-              height: p.shape === 'round' ? p.size : p.size * 0.45,
-              borderRadius: p.shape === 'round' ? '999px' : '2px',
-              background: p.color,
-              boxShadow: `0 0 8px ${p.color}`,
-              '--dx': p.dx,
-              '--dy': p.dy,
-              '--rot': p.rot,
-              animationDelay: p.delay,
-              left: 0,
-              top: 0,
-            }}
-          />
-        ))}
-      </div>
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'repeating-linear-gradient(115deg, transparent 0 140px, rgba(37, 99, 235, 0.35) 140px 210px, transparent 210px 420px)',
+        }}
+      />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -bottom-40 -right-16 h-96 w-96 rotate-45 bg-blue-600/25 blur-3xl"
+      />
 
       {onDismiss && (
         <button
@@ -174,119 +89,116 @@ export default function SoldOverlay({
         </button>
       )}
 
-      <div className="relative z-10 flex flex-col items-center gap-3 px-6 text-center sm:gap-4">
-        {photoUrl && (
-          <div className="sold-fade-up relative" style={{ animationDelay: '0.05s' }}>
-            <div
-              className={cn(
-                'absolute -inset-2 rounded-3xl opacity-70 blur-md',
-                isSold ? 'bg-emerald-400/45' : 'bg-white/20'
-              )}
-              aria-hidden
-            />
-            <img
-              src={photoUrl}
-              alt=""
-              className="relative h-24 w-24 rounded-2xl object-cover ring-4 ring-white/40 sm:h-32 sm:w-32 md:h-36 md:w-36"
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
-            />
-          </div>
-        )}
-
-        {isSold && (
-          <div
-            className="sold-fade-up flex items-center gap-1.5 text-amber-200/90"
-            style={{ animationDelay: '0.12s' }}
-          >
-            <Sparkles className="h-4 w-4 sm:h-5 sm:w-5" />
-            <span className="text-[10px] font-semibold uppercase tracking-[0.35em] sm:text-xs">
-              Hammer down
+      <div className="relative z-10 flex h-full">
+        {/* Left column: serial above the square photo frame */}
+        <div className="flex w-[32%] shrink-0 flex-col items-center justify-center gap-4 px-[3%]">
+          {serialLabel && (
+            <span className="sold-fade-up rounded-md bg-cyan-400 px-4 py-2 text-xl font-black leading-none text-[#041026] shadow-lg sm:text-2xl">
+              {serialLabel}
             </span>
-            <Sparkles className="h-4 w-4 sm:h-5 sm:w-5" />
-          </div>
-        )}
-
-        {/* Stamp-style SOLD badge */}
-        <div className="sold-pop relative">
-          {isSold && (
-            <div
-              className="pointer-events-none absolute -inset-x-6 -inset-y-3 -rotate-6 rounded-2xl border-[3px] border-emerald-400/40 sm:-inset-x-10 sm:-inset-y-4"
-              aria-hidden
-            />
           )}
-          <p
-            className={cn(
-              'relative flex items-center justify-center gap-2 text-6xl font-black tracking-tighter sm:gap-3 sm:text-8xl md:text-9xl',
-              isSold
-                ? 'sold-shimmer bg-gradient-to-r from-emerald-300 via-amber-200 to-emerald-300 bg-clip-text text-transparent drop-shadow-[0_0_50px_rgba(52,211,153,0.55)]'
-                : 'text-white/55'
-            )}
-          >
-            {isSold && (
-              <Trophy
-                className="hidden h-10 w-10 shrink-0 text-amber-300 sm:block sm:h-14 sm:w-14 md:h-16 md:w-16"
-                strokeWidth={2.25}
-                aria-hidden
+          <div className="sold-fade-up relative aspect-square w-full overflow-hidden rounded-xl border-2 border-cyan-400/70 bg-[#0a1e4e] shadow-[0_0_28px_rgba(34,211,238,0.22)]">
+            {sharpPhotoUrl ? (
+              <img
+                src={sharpPhotoUrl}
+                alt=""
+                className="h-full w-full object-contain"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
               />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#0a1e4e] to-[#040b26] text-7xl font-black text-white/25">
+                {(playerName || '?').charAt(0)}
+              </div>
             )}
-            {isSold ? 'SOLD' : 'UNSOLD'}
-          </p>
+          </div>
         </div>
 
-        {playerName && (
-          <p
-            className="sold-fade-up text-2xl font-bold text-white sm:text-4xl"
-            style={{ animationDelay: '0.22s' }}
-          >
-            {playerName}
-          </p>
-        )}
+        {/* Right column: name, SOLD / UNSOLD, team, price */}
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-5 px-[4%] py-[3%]">
+          {playerName && (
+            <p className="sold-fade-up truncate text-4xl font-black uppercase leading-none tracking-tight sm:text-5xl md:text-6xl">
+              {playerName}
+            </p>
+          )}
 
-        {playerNumber != null && formatSerialLabel(playerNumber) && (
           <p
-            className="sold-fade-up text-sm font-semibold tracking-wide text-white/60 sm:text-base"
-            style={{ animationDelay: '0.28s' }}
+            className={cn(
+              'sold-pop text-7xl font-black italic leading-none tracking-tighter sm:text-8xl md:text-9xl',
+              isSold
+                ? 'text-cyan-300 drop-shadow-[0_0_50px_rgba(34,211,238,0.45)]'
+                : 'text-slate-200'
+            )}
           >
-            {formatSerialLabel(playerNumber)}
+            {isSold ? 'SOLD' : 'UNSOLD'}
           </p>
-        )}
 
-        {isSold && teamName && (
-          <p
-            className="sold-fade-up text-lg text-white/80 sm:text-2xl"
-            style={{ animationDelay: '0.34s' }}
-          >
-            to{' '}
-            <span className="rounded-lg bg-white/10 px-2.5 py-0.5 font-semibold text-white ring-1 ring-white/25">
-              {teamName}
-            </span>
-          </p>
-        )}
+          {isSold && (
+            <>
+              <div
+                className="sold-fade-up border-t-2 border-cyan-400/70"
+                style={{ animationDelay: '0.12s' }}
+                aria-hidden
+              />
 
-        {isSold && price != null && (
-          <p
-            className="sold-price-pop text-3xl font-black tabular-nums text-amber-300 sm:text-5xl"
-            style={{
-              animationDelay: '0.45s',
-              textShadow: '0 0 40px rgba(251,191,36,0.5)',
-            }}
-          >
-            {formatInr(price)}
-          </p>
-        )}
+              {teamName && (
+                <div
+                  className="sold-fade-up flex items-center gap-4"
+                  style={{ animationDelay: '0.2s' }}
+                >
+                  {teamLogoUrl ? (
+                    <img
+                      src={teamLogoUrl}
+                      alt=""
+                      className="h-16 w-16 shrink-0 object-contain sm:h-20 sm:w-20"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <Shield
+                      className="h-16 w-16 shrink-0 text-cyan-300 sm:h-20 sm:w-20"
+                      strokeWidth={1.8}
+                      aria-hidden
+                    />
+                  )}
+                  <span className="min-w-0 text-3xl font-black uppercase leading-tight tracking-tight sm:text-4xl md:text-5xl">
+                    {teamName}
+                  </span>
+                </div>
+              )}
 
-        {onDismiss && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="sold-fade-up mt-1 rounded-xl bg-white/15 px-6 py-2.5 text-sm font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/25"
-            style={{ animationDelay: '0.55s' }}
-          >
-            Continue
-          </button>
-        )}
+              {formattedPrice != null && (
+                <>
+                  <div
+                    className="sold-fade-up border-t-2 border-cyan-400/70"
+                    style={{ animationDelay: '0.28s' }}
+                    aria-hidden
+                  />
+                  <p
+                    className="sold-fade-up truncate text-6xl font-black tabular-nums leading-none sm:text-7xl md:text-8xl"
+                    style={{ animationDelay: '0.34s' }}
+                  >
+                    {formattedPrice}
+                  </p>
+                </>
+              )}
+            </>
+          )}
+
+          {onDismiss && (
+            <div className="sold-fade-up" style={{ animationDelay: '0.45s' }}>
+              <button
+                type="button"
+                onClick={onDismiss}
+                className="rounded-xl bg-white/15 px-6 py-2.5 text-sm font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/25"
+              >
+                Continue
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
