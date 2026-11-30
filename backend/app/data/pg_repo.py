@@ -596,6 +596,26 @@ def set_timer_state(event_id: str, timer: Optional[dict[str, Any]]) -> dict[str,
         return auction_state_to_dict(state)
 
 
+def set_display_mode(event_id: str, mode: str) -> dict[str, Any]:
+    """Store the organizer-chosen board display mode (player/teams).
+
+    No ``display_mode`` column on AuctionState — it rides in the
+    ``raw_firestore`` meta dict, the same way ``last_result``/``spin``/
+    ``timer`` do, and ``auction_state_to_dict`` reads it back.
+    """
+    with _session() as s:
+        state = s.get(AuctionState, event_id)
+        if not state:
+            state = AuctionState(event_id=event_id, status="not_started", timer_duration=60)
+            s.add(state)
+        meta = _meta_dict(state)
+        meta["display_mode"] = mode
+        state.raw_firestore = meta
+        s.commit()
+        s.refresh(state)
+        return auction_state_to_dict(state)
+
+
 def _set_last_result(state: AuctionState, result: dict[str, Any]) -> None:
     """Persist brief sold/unsold snapshot for public boards (12s UI window)."""
     meta = _meta_dict(state)

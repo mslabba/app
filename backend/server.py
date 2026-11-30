@@ -1192,6 +1192,73 @@ async def update_board_theme(event_id: str, payload: BoardThemeUpdate, current_u
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+
+DISPLAY_MODE_IDS = ("player", "teams")
+
+
+def normalize_display_mode(mode) -> Optional[str]:
+    """Strip/lowercase a display-mode value; None when it is not a known mode."""
+    if not isinstance(mode, str):
+        return None
+    cleaned = mode.strip().lower()
+    return cleaned if cleaned in DISPLAY_MODE_IDS else None
+
+
+@api_router.post("/events/{event_id}/display-mode")
+async def update_display_mode(event_id: str, payload: DisplayModeUpdate, current_user: dict = Depends(require_event_organizer)):
+    """Set the display-board mode for an event (player card vs teams board).
+
+    ``player`` shows the player card on the board; ``teams`` shows the
+    multi-team scoreboard. Stored on the auction_state record (Postgres
+    ``raw_firestore`` meta / Firestore doc) so both boards pick it up on
+    their next poll. Organizer-only; unknown modes are rejected (400)
+    rather than silently coerced.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only update events you created"
+            )
+
+        mode = normalize_display_mode(payload.mode)
+        if mode is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown display mode: {payload.mode!r}. Choose one of: {', '.join(DISPLAY_MODE_IDS)}"
+            )
+
+        if _USE_POSTGRES and _pg:
+            state = _pg.set_display_mode(event_id, mode)
+            return {"message": "Display mode updated successfully", "display_mode": state.get("display_mode") or mode}
+
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+
+        auction_state_id = f"auction_{event_id}"
+        state_ref = db.collection("auction_state").document(auction_state_id)
+        state_doc = state_ref.get()
+        if state_doc.exists:
+            state_ref.update({"display_mode": mode})
+        else:
+            state_ref.set(
+                {
+                    "id": auction_state_id,
+                    "event_id": event_id,
+                    "status": AuctionStatus.NOT_STARTED.value,
+                    "timer_duration": 60,
+                    "display_mode": mode,
+                    "bid_history": [],
+                },
+                merge=True,
+            )
+        return {"message": "Display mode updated successfully", "display_mode": mode}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 # ============= CATEGORY ROUTES =============
 
 @api_router.post("/categories", response_model=Category)
@@ -2261,6 +2328,10 @@ async def public_live_player_board(token: str):
                 category = _pg.get_category(player['category_id'])
             if player and player.get('sold_to_team_id'):
                 sold_team = _pg.get_team(player['sold_to_team_id'])
+            # Logo of the team currently leading the bid, for the board
+            current_team = None
+            if auction and auction.get('current_team_id'):
+                current_team = _pg.get_team(auction['current_team_id'])
             sponsors = _public_sponsors_for_event(event_id)
             return public_player_payload(
                 event=event,
@@ -2269,6 +2340,7 @@ async def public_live_player_board(token: str):
                 category=category,
                 sold_team=sold_team,
                 sponsors=sponsors,
+                current_team=current_team,
             )
 
         if not db:
@@ -2294,6 +2366,7 @@ async def public_live_player_board(token: str):
         player = None
         category = None
         sold_team = None
+        current_team = None
         if auction and auction.get('current_player_id'):
             pdoc = db.collection('players').document(auction['current_player_id']).get()
             if pdoc.exists:
@@ -2306,6 +2379,10 @@ async def public_live_player_board(token: str):
                     tdoc = db.collection('teams').document(player['sold_to_team_id']).get()
                     if tdoc.exists:
                         sold_team = {**tdoc.to_dict(), 'id': tdoc.id}
+        if auction and auction.get('current_team_id'):
+            tdoc = db.collection('teams').document(auction['current_team_id']).get()
+            if tdoc.exists:
+                current_team = {**tdoc.to_dict(), 'id': tdoc.id}
 
         sponsors = _public_sponsors_for_event(event_id)
         return public_player_payload(
@@ -2315,6 +2392,7 @@ async def public_live_player_board(token: str):
             category=category,
             sold_team=sold_team,
             sponsors=sponsors,
+            current_team=current_team,
         )
     except HTTPException:
         raise

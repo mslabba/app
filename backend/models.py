@@ -237,6 +237,12 @@ class BoardThemeUpdate(BaseModel):
 
     board_theme: str
 
+
+class DisplayModeUpdate(BaseModel):
+    """Display-board mode choice: ``player`` card or ``teams`` scoreboard."""
+
+    mode: str
+
 # Category Models
 class CategoryCreate(BaseModel):
     name: str
@@ -616,6 +622,9 @@ class AuctionState(BaseModel):
     # Ephemeral broadcast UI (stored in raw_firestore / firestore doc)
     last_result: Optional[Dict[str, Any]] = None
     spin: Optional[Dict[str, Any]] = None
+    # Display-board mode (player card vs teams scoreboard): stored in
+    # raw_firestore / firestore doc, defaults to "player" for old docs.
+    display_mode: str = "player"
     # Display-board serial number (issue #91): the STORED serial_number
     # of the player on the block (assigned at approval, unique per
     # event). Replaces the computed Player N of M from issues #83/#87/#89.

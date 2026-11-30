@@ -153,6 +153,7 @@ def public_player_payload(
     category: Optional[dict[str, Any]],
     sold_team: Optional[dict[str, Any]],
     sponsors: list[dict[str, Any]],
+    current_team: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     auction = auction or {
         "status": "not_started",
@@ -249,6 +250,11 @@ def public_player_payload(
             "current_bid": auction.get("current_bid"),
             "current_team_id": auction.get("current_team_id"),
             "current_team_name": auction.get("current_team_name"),
+            # Logo of the team currently leading the bid, so the board
+            # can show it beside the bid; null when nobody leads yet.
+            "current_team_logo_url": (current_team or {}).get("logo_url"),
+            # Organizer-chosen board mode; old states read as "player".
+            "display_mode": auction.get("display_mode") or "player",
             "timer_started_at": auction.get("timer_started_at"),
             "timer_duration": timer_duration,
             "bid_history": public_bids,
@@ -344,12 +350,25 @@ def public_teams_payload(
         )
 
     auction = auction or {}
+    # Latest sale for the teams board banner: from the RAW last_result
+    # (not the 12s-fresh-gated one — a sale stays the latest sale until
+    # the next one). Null until the first sale; an unsold result is not
+    # a sale.
+    latest_sale = None
+    lr = auction.get("last_result")
+    if isinstance(lr, dict) and lr.get("type") == "sold":
+        latest_sale = {
+            "player_name": lr.get("player_name"),
+            "team_name": lr.get("team_name"),
+            "price": lr.get("price"),
+        }
     return {
         "event": _public_event(event),
         "auction_status": auction.get("status") or "not_started",
         "current_team_id": auction.get("current_team_id"),
         "current_team_name": auction.get("current_team_name"),
         "current_bid": auction.get("current_bid"),
+        "latest_sale": latest_sale,
         "teams": team_rows,
         "sponsors": _public_sponsors(sponsors),
         "server_time": datetime.now(timezone.utc).isoformat(),
