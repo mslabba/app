@@ -32,30 +32,33 @@ export default function BroadcastShell({
         background: theme.shellBackground,
       }}
     >
-      {/* Page header: PowerAuction logo + text top-left, event logo +
-          name top-right — the card below hides its own header so the
+      {/* Page header: event logo + name top-left, PowerAuction logo +
+          "Powered by PowerAuction" top-right — the arrangement in the
+          board mockups. The card below hides its own header so the
           logos sit at the top of the page, not in the middle of it. */}
-      <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-2 sm:px-6 sm:py-2.5">
-        <span className="flex items-center gap-2.5 text-base font-black tracking-tight sm:text-xl">
+      <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-cyan-400/70 px-4 py-2 sm:px-6 sm:py-2.5">
+        {event?.name ? (
+          <span className="flex min-w-0 items-center gap-2.5 text-base font-black uppercase tracking-wide sm:text-xl">
+            {event?.logo_url && (
+              <img
+                src={event.logo_url}
+                alt=""
+                className="h-9 w-9 shrink-0 rounded-lg object-contain ring-1 ring-white/20 sm:h-11 sm:w-11"
+              />
+            )}
+            <span className="truncate">{String(event.name).toUpperCase()}</span>
+          </span>
+        ) : (
+          <span />
+        )}
+        <span className="flex shrink-0 items-center gap-2 text-sm font-bold sm:text-base">
           <img
             src="/images/sports/logo-final.png"
             alt=""
             className="h-9 w-9 shrink-0 object-contain sm:h-11 sm:w-11"
           />
-          PowerAuction
+          Powered by PowerAuction
         </span>
-        {event?.name && (
-          <span className="flex min-w-0 items-center gap-2.5 text-sm font-bold uppercase tracking-wider text-white/90 sm:text-base">
-            {event?.logo_url && (
-              <img
-                src={event.logo_url}
-                alt=""
-                className="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-white/20 sm:h-11 sm:w-11"
-              />
-            )}
-            <span className="truncate">{event.name}</span>
-          </span>
-        )}
       </header>
 
       {list.length > 0 && (

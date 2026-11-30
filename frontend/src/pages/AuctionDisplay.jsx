@@ -1,22 +1,30 @@
 /**
- * Organizer display board (/display/:eventId) — the player card ONLY.
+ * Organizer display board (/display/:eventId) — the full-screen board
+ * layout from the board mockups, NOT the 16:9 PlayerCard template
+ * (that template is only used by Event Settings preview + the PDF
+ * export, and is untouched here).
  *
- * The board shows exactly what the Event Settings card preview shows:
- * the PlayerCard (same config, same template), scaled to fill the wall.
- * No sponsor strip, no "On the block" header, no timer, no latest-bids
- * list — those live on the operator control panel, not the wall.
- * The sold flash and the random-pick spinner are kept: they are transient
- * auction moments that briefly replace the card, not board chrome.
+ * Top bar: event logo + name left, PowerAuction right (BoardTopBar).
+ * Below it, one of two views, driven by the auction state's
+ * `display_mode` ("player" | "teams", default "player"):
+ *   - player: BoardPlayerView — square photo, middle (role pill +
+ *     category badge, name, speciality, stats), right blue bid panel.
+ *   - teams: TeamOverview — purse left / slots left per team + the
+ *     latest-sale ticker.
+ * The sold/unsold overlay is a transient moment that takes precedence
+ * over either view; the random-pick spinner still covers the page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
 import { Trophy } from 'lucide-react';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { formatSerialNumber } from '@/utils/serialNumber';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import PlayerSpinner from '@/components/PlayerSpinner';
-import PlayerCard from '@/components/PlayerCard';
-import { normalizePlayerCardConfig } from '@/lib/playerCardConfig';
+import BoardTopBar from '@/components/broadcast/BoardTopBar';
+import BoardPlayerView from '@/components/broadcast/BoardPlayerView';
+import TeamOverview from '@/components/broadcast/TeamOverview';
 import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
 import { mergeServerState } from '@/lib/auctionStateOptimistic';
 import { getBoardTheme } from '@/lib/boardThemes';
@@ -26,6 +34,8 @@ const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const STATE_POLL_MS = 1500;
 // Slow safety refresh while the listener is live (state is pushed).
 const LIVE_SAFETY_MS = 30000;
+// Teams table refresh while the teams view is on the wall.
+const TEAMS_REFRESH_MS = 15000;
 
 function displayStateEqual(a, b) {
   if (a === b) return true;
@@ -36,6 +46,7 @@ function displayStateEqual(a, b) {
     a.current_bid === b.current_bid &&
     a.current_team_id === b.current_team_id &&
     a.current_team_name === b.current_team_name &&
+    (a.display_mode || 'player') === (b.display_mode || 'player') &&
     (a.bid_history?.length || 0) === (b.bid_history?.length || 0) &&
     (a.spin?.winner_id || null) === (b.spin?.winner_id || null) &&
     (a.spin?.started_at || null) === (b.spin?.started_at || null) &&
@@ -53,19 +64,17 @@ const AuctionDisplay = () => {
   const [auctionState, setAuctionState] = useState(null);
   const [currentPlayer, setCurrentPlayer] = useState(null);
   const [categories, setCategories] = useState([]);
+  const [teams, setTeams] = useState([]);
+  const [playersList, setPlayersList] = useState(null);
   const [soldFlash, setSoldFlash] = useState(null);
   const prevPlayerRef = useRef(null);
   const prevBidRef = useRef(null);
-  const [bidPulse, setBidPulse] = useState(false);
-  const prevBidAmountRef = useRef(null);
   const prevPlayerIdRef = useRef(null);
   const stateInFlightRef = useRef(false);
   const mountedRef = useRef(true);
 
-  // Static data — event + categories (the card needs both). Changes
-  // rarely, so it loads once on mount and when the tab becomes visible
-  // again. Sponsors and team logos are no longer fetched here: the board
-  // shows only the player card.
+  // Static data — event + categories. Changes rarely, so it loads once
+  // on mount and when the tab becomes visible again.
   const loadStatic = useCallback(async () => {
     if (!eventId) return;
     try {
@@ -78,6 +87,31 @@ const AuctionDisplay = () => {
       if (eventResponse.data) setEvent(eventResponse.data);
     } catch (error) {
       console.error('Failed to fetch display static data:', error);
+    }
+  }, [eventId]);
+
+  // Teams data — loaded once on mount (the bid panel needs the leading
+  // team logo in player mode too) and refreshed while the teams view
+  // is on the wall so purse/slots stay live.
+  const loadTeams = useCallback(async () => {
+    if (!eventId) return;
+    try {
+      const { data } = await axios.get(`${API}/teams/event/${eventId}`);
+      if (mountedRef.current && Array.isArray(data)) setTeams(data);
+    } catch (error) {
+      console.error('Failed to fetch display teams:', error);
+    }
+  }, [eventId]);
+
+  // Latest-sale fallback: the most recent sold player, only when the
+  // auction state carries no sold last_result.
+  const loadSoldPlayersFallback = useCallback(async () => {
+    if (!eventId) return;
+    try {
+      const { data } = await axios.get(`${API}/auctions/${eventId}/players`);
+      if (mountedRef.current && Array.isArray(data)) setPlayersList(data);
+    } catch (error) {
+      console.error('Failed to fetch display players for latest sale:', error);
     }
   }, [eventId]);
 
@@ -99,6 +133,10 @@ const AuctionDisplay = () => {
           type: lr.type,
           playerName: lr.player_name,
           teamName: lr.team_name,
+          teamId: lr.team_id ?? null,
+          teamLogoUrl: lr.team_logo_url
+            ? convertGoogleDriveUrl(lr.team_logo_url)
+            : null,
           price: lr.price,
           photoUrl: convertGoogleDriveUrl(lr.photo_url),
           key: lr.at,
@@ -115,6 +153,8 @@ const AuctionDisplay = () => {
             type: 'sold',
             playerName: p.name,
             teamName: prevBidRef.current?.team || p.sold_to_team_name,
+            teamId: p.sold_to_team_id ?? null,
+            teamLogoUrl: null,
             price: prevBidRef.current?.bid || p.sold_price,
             photoUrl: convertGoogleDriveUrl(p.photo_url),
             key: String(Date.now()),
@@ -178,16 +218,17 @@ const AuctionDisplay = () => {
     }
   }, [eventId, applyDisplayState, resolvePlayer]);
 
-  // Boot: static data once + first state read.
+  // Boot: static data + teams once + first state read.
   useEffect(() => {
     if (!eventId) return undefined;
     mountedRef.current = true;
     loadStatic();
+    loadTeams();
     loadState();
     return () => {
       mountedRef.current = false;
     };
-  }, [eventId, loadStatic, loadState]);
+  }, [eventId, loadStatic, loadTeams, loadState]);
 
   // Live Firestore listener — the auction_state doc is pushed on every bid,
   // so the board updates the instant the operator taps. Falls back to
@@ -239,6 +280,22 @@ const AuctionDisplay = () => {
     return () => clearTimeout(t);
   }, [soldFlash?.key]);
 
+  const displayMode = auctionState?.display_mode || 'player';
+
+  // While the teams view is on the wall, keep the table fresh and pull
+  // the latest-sale fallback when the state carries no sold result.
+  const lastResultType = auctionState?.last_result?.type;
+  useEffect(() => {
+    if (displayMode !== 'teams' || !eventId) return undefined;
+    loadTeams();
+    if (lastResultType !== 'sold') loadSoldPlayersFallback();
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      loadTeams();
+    }, TEAMS_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [displayMode, eventId, lastResultType, loadTeams, loadSoldPlayersFallback]);
+
   const categoryName = useMemo(() => {
     if (!currentPlayer?.category_id) return currentPlayer?.category || '—';
     return (
@@ -248,28 +305,69 @@ const AuctionDisplay = () => {
     );
   }, [currentPlayer, categories]);
 
-  const photoSrc = convertGoogleDriveUrl(
-    currentPlayer?.photo_url || currentPlayer?.image_url || soldFlash?.photoUrl
-  );
-
   const bidAmount =
     auctionState?.current_bid ?? currentPlayer?.base_price ?? currentPlayer?.current_price;
 
-  // Display-board template (issue #95) — stored on the event; Midnight is
-  // the look the board shipped with, so old events keep it.
-  const theme = getBoardTheme(event?.board_theme);
+  const hasBids = (auctionState?.bid_history?.length || 0) > 0;
 
-  // Light glow pulse on the bid card when the current bid moves (issue #83)
-  useEffect(() => {
-    if (bidAmount == null) return;
-    if (prevBidAmountRef.current != null && prevBidAmountRef.current !== bidAmount) {
-      setBidPulse(true);
-      const t = setTimeout(() => setBidPulse(false), 600);
-      prevBidAmountRef.current = bidAmount;
-      return () => clearTimeout(t);
+  // Leading team for the bid panel — logo from the teams list, name
+  // falls back to the state's team name when the list has not loaded.
+  const leadingTeam = useMemo(() => {
+    const teamId = auctionState?.current_team_id;
+    const team = teamId ? teams.find((t) => t.id === teamId) : null;
+    const name = team?.name || auctionState?.current_team_name;
+    if (!name) return null;
+    return {
+      name,
+      logoUrl: team?.logo_url ? convertGoogleDriveUrl(team.logo_url) : null,
+    };
+  }, [auctionState?.current_team_id, auctionState?.current_team_name, teams]);
+
+  // Team logos may be Google Drive links — convert once for the table.
+  const displayTeams = useMemo(
+    () =>
+      teams.map((t) =>
+        t?.logo_url ? { ...t, logo_url: convertGoogleDriveUrl(t.logo_url) } : t
+      ),
+    [teams]
+  );
+
+  // Latest sale for the teams ticker: the state's last_result while it
+  // is a sale, else the most recent sold player from the players list.
+  const latestSale = useMemo(() => {
+    const lr = auctionState?.last_result;
+    if (lr?.type === 'sold') {
+      return { playerName: lr.player_name, teamName: lr.team_name, price: lr.price };
     }
-    prevBidAmountRef.current = bidAmount;
-  }, [bidAmount]);
+    const sold = (playersList || []).filter(
+      (p) => p?.status === 'sold' && p?.sold_price != null
+    );
+    if (sold.length === 0) return null;
+    const last = sold[sold.length - 1];
+    const teamName =
+      teams.find((t) => t.id === last.sold_to_team_id)?.name ||
+      last.sold_to_team_name ||
+      null;
+    return { playerName: last.name, teamName, price: last.sold_price };
+  }, [auctionState?.last_result, playersList, teams]);
+
+  // Sold-flash team logo: from last_result when present, else the teams
+  // list (by id, then by name).
+  const soldTeamLogoUrl = useMemo(() => {
+    if (!soldFlash || soldFlash.type !== 'sold') return null;
+    if (soldFlash.teamLogoUrl) return soldFlash.teamLogoUrl;
+    const team = teams.find(
+      (t) =>
+        (soldFlash.teamId && t.id === soldFlash.teamId) ||
+        (soldFlash.teamName && t.name === soldFlash.teamName)
+    );
+    return team?.logo_url ? convertGoogleDriveUrl(team.logo_url) : null;
+  }, [soldFlash, teams]);
+
+  // Display-board template (issue #95) — stored on the event; Midnight is
+  // the look the board shipped with, so old events keep it. Only visible
+  // behind the empty state now; the board views carry their own look.
+  const theme = getBoardTheme(event?.board_theme);
 
   const spin = auctionState?.spin;
   // Latch spin so 1.5s polling does not remount/restart the wheel
@@ -320,65 +418,36 @@ const AuctionDisplay = () => {
           spinKey={latchedSpin.started_at || latchedSpin.winner_id}
         />
       )}
-      {soldFlash && !showSpin && (
-        <SoldOverlay
-          key={soldFlash.key || `${soldFlash.playerName}-${soldFlash.price}`}
-          type={soldFlash.type}
-          playerName={soldFlash.playerName}
-          teamName={soldFlash.teamName}
-          price={soldFlash.price}
-          photoUrl={soldFlash.photoUrl}
-          playerNumber={soldFlash.playerNumber}
-        />
-      )}
-      {/* Page header: PowerAuction top-left, event top-right. The card
-          hides its own header (hideHeader) so the logos sit at the top
-          of the page, not in the middle of it. */}
-      <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <span className="flex items-center gap-2.5 text-xl font-black tracking-tight text-white sm:text-2xl">
-          <img
-            src="/images/sports/logo-final.png"
-            alt=""
-            className="h-9 w-9 shrink-0 object-contain sm:h-10 sm:w-10"
+      <BoardTopBar event={event} />
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {soldFlash && !showSpin && (
+          <SoldOverlay
+            key={soldFlash.key || `${soldFlash.playerName}-${soldFlash.price}`}
+            type={soldFlash.type}
+            playerName={soldFlash.playerName}
+            teamName={soldFlash.teamName}
+            price={soldFlash.price}
+            photoUrl={soldFlash.photoUrl}
+            playerNumber={soldFlash.playerNumber}
+            teamLogoUrl={soldTeamLogoUrl}
           />
-          PowerAuction
-        </span>
-        {event?.name && (
-          <span className="flex min-w-0 items-center gap-2.5 text-base font-bold uppercase tracking-wider text-white/90 sm:text-lg">
-            {event?.logo_url && (
-              <img
-                src={convertGoogleDriveUrl(event.logo_url)}
-                alt=""
-                className="h-9 w-9 shrink-0 rounded object-cover sm:h-10 sm:w-10"
-              />
-            )}
-            <span className="truncate">{event.name}</span>
-          </span>
         )}
-      </header>
-      <div className="relative flex min-h-0 flex-1 items-center justify-center p-4">
-        {currentPlayer && auctionState ? (
-          <div
+        {displayMode === 'teams' ? (
+          <TeamOverview teams={displayTeams} latestSale={latestSale} />
+        ) : currentPlayer && auctionState ? (
+          <BoardPlayerView
             key={currentPlayer.id || currentPlayer.name}
-            className="block-enter"
-            style={{ width: 'min(94vw, calc((100vh - 6rem) * 16 / 9))' }}
-          >
-            <PlayerCard
-              player={currentPlayer}
-              leagueName={event?.name}
-              leagueLogoUrl={event?.logo_url}
-              categoryName={categoryName}
-              currentBid={bidAmount}
-              config={normalizePlayerCardConfig(event?.player_card_config)}
-              photoSrc={photoSrc}
-              bidPulse={bidPulse}
-              baseFontMax={32}
-              hideHeader
-            />
-          </div>
+            player={currentPlayer}
+            serial={formatSerialNumber(currentPlayer?.serial_number)}
+            categoryName={categoryName}
+            currentBid={bidAmount}
+            basePrice={currentPlayer?.base_price ?? currentPlayer?.current_price}
+            hasBids={hasBids}
+            leadingTeam={leadingTeam}
+          />
         ) : (
-          <div className="text-center">
-            <Trophy className="mx-auto mb-3 h-12 w-12 text-white/30" />
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+            <Trophy className="mb-1 h-12 w-12 text-white/30" />
             <p className="text-xl text-white/70">No active player</p>
             <p className="mt-1 text-sm text-white/45">Waiting for the next player…</p>
           </div>
@@ -386,7 +455,6 @@ const AuctionDisplay = () => {
       </div>
     </div>
   );
-
 };
 
 export default AuctionDisplay;

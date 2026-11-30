@@ -80,6 +80,8 @@ import { useAuth } from '@/lib/AuthContext';
 import { cn } from '@/lib/utils';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
+import DisplayModeSwitch from '@/components/broadcast/DisplayModeSwitch';
+import { setDisplayMode } from '@/lib/displayMode';
 import PlayerSpinner from '@/components/PlayerSpinner';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -258,6 +260,7 @@ const AuctionControl = () => {
   const [busy, setBusy] = useState(false);
   const [bootLoading, setBootLoading] = useState(true);
   const [soldFlash, setSoldFlash] = useState(null);
+  const [displayModeBusy, setDisplayModeBusy] = useState(false);
 
   // Spinning wheel — enabled flag persists like the old control room
   const [enableWheel, setEnableWheel] = useState(() => {
@@ -695,6 +698,29 @@ const AuctionControl = () => {
       toast.success('Auction paused');
       await refreshCore({ force: true });
     }, 'Failed to pause');
+
+  // Display-board mode (player card vs team stats) — the boards follow
+  // the Firestore auction_state doc, so flip the switch optimistically
+  // and revert only if the write fails.
+  const displayMode = auctionState?.display_mode || 'player';
+  const changeDisplayMode = useCallback(
+    async (mode) => {
+      if (mode === displayMode || displayModeBusy) return;
+      setDisplayModeBusy(true);
+      setAuctionState((prev) => (prev ? { ...prev, display_mode: mode } : prev));
+      try {
+        await setDisplayMode(eventId, mode, authHeaders, (url, body, config) =>
+          axios.post(url, body, config)
+        );
+      } catch (error) {
+        setAuctionState((prev) => (prev ? { ...prev, display_mode: displayMode } : prev));
+        toast.error('Could not switch the display board');
+      } finally {
+        setDisplayModeBusy(false);
+      }
+    },
+    [displayMode, displayModeBusy, eventId, authHeaders]
+  );
 
   const applyPlayerOnBlockLocally = useCallback(
     (playerId, playerSnap) => {
@@ -1188,6 +1214,14 @@ const AuctionControl = () => {
             teamName={soldFlash.teamName}
             price={soldFlash.price}
             photoUrl={soldFlash.photoUrl}
+            playerNumber={soldFlash.playerNumber}
+            teamLogoUrl={
+              soldFlash.teamName
+                ? convertGoogleDriveUrl(
+                    teams.find((t) => t.name === soldFlash.teamName)?.logo_url
+                  )
+                : undefined
+            }
             className="fixed inset-0 z-50"
             onDismiss={() => setSoldFlash(null)}
           />
@@ -1221,6 +1255,11 @@ const AuctionControl = () => {
                   <ExternalLink className="ml-1 h-3 w-3 opacity-60" />
                 </Button>
               </a>
+              <DisplayModeSwitch
+                mode={displayMode}
+                busy={displayModeBusy}
+                onChange={changeDisplayMode}
+              />
               <Link to={`/admin/sold-players/${eventId}`}>
                 <Button
                   variant="outline"
