@@ -121,11 +121,11 @@ describe('PlayerCard (issue #92)', () => {
       photoSrc: 'https://example.com/vikram.jpg',
     });
     // The serial sits above the photo, never overlapping it — so it
-    // appears before the photo in the markup, and only once.
+    // appears before the photo img in the markup, and only once.
+    // (The photo URL itself also appears in React's preload link at
+    // the top, so the img tag — not the URL — is the marker.)
     expect((html.match(/027/g) || []).length).toBe(1);
-    expect(html.indexOf('027')).toBeLessThan(
-      html.indexOf('https://example.com/vikram.jpg')
-    );
+    expect(html.indexOf('027')).toBeLessThan(html.indexOf('<img'));
     expect(html).toContain('bg-cyan-400');
   });
 
