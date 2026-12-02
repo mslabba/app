@@ -45,6 +45,13 @@ def event_to_dict(e) -> dict[str, Any]:
         "has_registration_limit": bool(e.has_registration_limit),
         "registration_limit": e.registration_limit,
         "registration_form_config": e.registration_form_config,
+        "serial_starting_number": (
+            e.serial_starting_number
+            if getattr(e, "serial_starting_number", None)
+            else 1
+        ),
+        "player_card_config": getattr(e, "player_card_config", None),
+        "board_theme": getattr(e, "board_theme", None) or "midnight",
     }
 
 
@@ -85,6 +92,7 @@ def player_to_dict(p) -> dict[str, Any]:
         "category_id": p.category_id,
         "name": p.name,
         "base_price": p.base_price,
+        "serial_number": getattr(p, "serial_number", None),
         "current_price": p.current_price,
         "photo_url": p.photo_url,
         "age": p.age,
@@ -199,6 +207,7 @@ def auction_state_to_dict(a) -> dict[str, Any]:
         "bid_history": [],  # filled by get_auction_state from bids table
         "last_result": last_result,
         "spin": spin,
+        "display_mode": meta.get("display_mode") or "player",
         "timer": meta.get("timer") if isinstance(meta, dict) else None,
     }
 

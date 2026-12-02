@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { getBoardTheme } from '@/lib/boardThemes';
 
 /**
  * Fixed full-viewport broadcast chrome for OBS/vMix.
@@ -11,7 +12,9 @@ export default function BroadcastShell({
   sponsors,
   footerLeft,
   footerRight,
+  theme: themeProp,
 }) {
+  const theme = getBoardTheme(themeProp?.id || themeProp);
   const list = (sponsors || []).filter((s) => s && (s.logo_url || s.name));
   // Repeat so the ticker track is always wider than the screen, then duplicate for a seamless loop
   const reps = list.length ? Math.max(1, Math.ceil(8 / list.length)) : 0;
@@ -26,42 +29,36 @@ export default function BroadcastShell({
         className
       )}
       style={{
-        background:
-          'radial-gradient(ellipse 80% 60% at 50% 0%, rgba(176,16,32,0.35) 0%, transparent 55%), linear-gradient(160deg, #0a0809 0%, #1a1214 45%, #2a0e14 100%)',
+        background: theme.shellBackground,
       }}
     >
-      {/* Header: event + sponsors */}
-      <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-2 sm:px-6 sm:py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-          {event?.logo_url ? (
-            <img
-              src={event.logo_url}
-              alt=""
-              className="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-white/20 sm:h-11 sm:w-11"
-            />
-          ) : (
-            <img
-              src="/images/sports/logo-final.png"
-              alt="PowerAuction"
-              className="h-9 w-9 shrink-0 rounded-lg bg-white/95 object-contain p-1 ring-1 ring-white/20 sm:h-11 sm:w-11"
-            />
-          )}
-          <div className="min-w-0">
-            <p className="truncate text-base font-bold tracking-tight sm:text-xl">
-              {event?.name || 'PowerAuction'}
-            </p>
-            <p className="text-[9px] uppercase tracking-[0.18em] text-white/40 sm:text-[10px]">
-              Live auction
-            </p>
-          </div>
-        </div>
-
-        <img
-          src="/images/sports/logo-final.png"
-          alt="PowerAuction"
-          title="PowerAuction"
-          className="h-7 w-auto shrink-0 opacity-90 sm:h-8"
-        />
+      {/* Page header: event logo + name top-left, PowerAuction logo +
+          "Powered by PowerAuction" top-right — the arrangement in the
+          board mockups. The card below hides its own header so the
+          logos sit at the top of the page, not in the middle of it. */}
+      <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-cyan-400/70 px-4 py-2 sm:px-6 sm:py-2.5">
+        {event?.name ? (
+          <span className="flex min-w-0 items-center gap-2.5 text-base font-black uppercase tracking-wide sm:text-xl">
+            {event?.logo_url && (
+              <img
+                src={event.logo_url}
+                alt=""
+                className="h-9 w-9 shrink-0 rounded-lg object-contain ring-1 ring-white/20 sm:h-11 sm:w-11"
+              />
+            )}
+            <span className="truncate">{String(event.name).toUpperCase()}</span>
+          </span>
+        ) : (
+          <span />
+        )}
+        <span className="flex shrink-0 items-center gap-2 text-sm font-bold sm:text-base">
+          <img
+            src="/images/sports/logo-final.png"
+            alt=""
+            className="h-9 w-9 shrink-0 object-contain sm:h-11 sm:w-11"
+          />
+          Powered by PowerAuction
+        </span>
       </header>
 
       {list.length > 0 && (

@@ -5,6 +5,8 @@
  *  - Start / pause auction
  *  - Pick next player (search / category / random) among AVAILABLE only
  *  - Sell to team or mark unsold
+ *  - Operator bidding (issue #94): tap a team logo to bid at the rule
+ *    amount, undo the last bid, correct the latest bid amount
  *  - Local countdown timer
  *  - Compact team budgets for sale selection
  *  - Recent bid history from auction state
@@ -42,6 +44,16 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { reauctionPlayers } from '@/lib/reauction';
+import { nextBidAmount, normalizeTiers } from '@/lib/bidIncrements';
+import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
+import {
+  applyBidToState,
+  applyEditToState,
+  applyUndoToState,
+  mergeServerState,
+  optimisticConfirmed,
+  overlayOptimisticBid,
+} from '@/lib/auctionStateOptimistic';
 import {
   RotateCcw,
   Play,
@@ -57,19 +69,27 @@ import {
   CheckCircle2,
   XCircle,
   MonitorPlay,
+  Palette,
   UserPlus,
   Settings,
   TrendingUp,
+  Pencil,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/lib/AuthContext';
 import { cn } from '@/lib/utils';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
+import DisplayModeSwitch from '@/components/broadcast/DisplayModeSwitch';
+import { setDisplayMode } from '@/lib/displayMode';
 import PlayerSpinner from '@/components/PlayerSpinner';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const POLL_MS = 8000;
+// Slow safety refresh while the Firestore listener is live (state is pushed).
+const LIVE_SAFETY_MS = 30000;
+// Full pool refresh cadence in polling fallback mode (state polls every 8s).
+const FALLBACK_FULL_REFRESH_EVERY = 5;
 const MAX_SELECT_OPTIONS = 80;
 const WHEEL_LS_KEY = 'powerauction_enable_wheel';
 const WHEEL_MAX_PLAYERS = 40;
@@ -137,7 +157,7 @@ const CountdownTimer = memo(function CountdownTimer({
   );
 });
 
-/** Compact team chip for sell selection. */
+/** Compact team chip — tap to place the next operator bid (issue #94). */
 const TeamChip = memo(function TeamChip({ team, selected, disabled, onSelect }) {
   return (
     <button
@@ -230,6 +250,8 @@ const AuctionControl = () => {
   const [selectedPlayerId, setSelectedPlayerId] = useState('');
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [salePrice, setSalePrice] = useState('');
+  // Manual edit of the latest bid amount (issue #94): null when not editing.
+  const [editAmount, setEditAmount] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
 
@@ -238,6 +260,7 @@ const AuctionControl = () => {
   const [busy, setBusy] = useState(false);
   const [bootLoading, setBootLoading] = useState(true);
   const [soldFlash, setSoldFlash] = useState(null);
+  const [displayModeBusy, setDisplayModeBusy] = useState(false);
 
   // Spinning wheel — enabled flag persists like the old control room
   const [enableWheel, setEnableWheel] = useState(() => {
@@ -279,6 +302,16 @@ const AuctionControl = () => {
   tokenRef.current = token;
   busyRef.current = busy;
 
+  const availablePlayersRef = useRef([]);
+  availablePlayersRef.current = availablePlayers;
+  // Last optimistic bid not yet confirmed by the server — a stale poll
+  // response must not clobber it; it is overlaid until the server echoes it.
+  const optimisticBidRef = useRef(null);
+  // Serialises bid saves so rapid taps reach the server in click order.
+  const bidQueueRef = useRef(Promise.resolve());
+  // Guards refresh cycles so a slow backend cannot pile overlapping polls.
+  const refreshInFlightRef = useRef(false);
+
   const authHeaders = useCallback(
     () => ({ Authorization: `Bearer ${tokenRef.current}` }),
     []
@@ -287,14 +320,32 @@ const AuctionControl = () => {
   const defaultTimer = event?.rules?.timer_duration || 60;
 
   // —— data loaders (stable, minimal) ——
+  // Applies a server state (REST or Firestore snapshot) without clobbering
+  // an optimistic bid the server has not echoed yet.
+  const applyServerState = useCallback((serverState) => {
+    if (!serverState) return;
+    setAuctionState((prev) => {
+      let next = mergeServerState(prev, serverState);
+      const opt = optimisticBidRef.current;
+      if (opt && opt.playerId === next.current_player_id) {
+        if (optimisticConfirmed(next, opt)) {
+          optimisticBidRef.current = null;
+        } else {
+          next = overlayOptimisticBid(next, opt);
+        }
+      }
+      return shallowAuctionEqual(prev, next) ? prev : next;
+    });
+  }, []);
+
   const loadAuctionState = useCallback(async () => {
     if (!eventId || !tokenRef.current) return null;
     const { data } = await axios.get(`${API}/auction/state/${eventId}`, {
       headers: authHeaders(),
     });
-    setAuctionState((prev) => (shallowAuctionEqual(prev, data) ? prev : data));
+    applyServerState(data);
     return data;
-  }, [eventId, authHeaders]);
+  }, [eventId, authHeaders, applyServerState]);
 
   const loadCurrentPlayer = useCallback(
     async (playerId, allAvailable) => {
@@ -377,6 +428,8 @@ const AuctionControl = () => {
   // force:true — always refresh after an action (busy flag would otherwise skip)
   const refreshCore = useCallback(async ({ force = false } = {}) => {
     if (busyRef.current && !force) return;
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const [state, available] = await Promise.all([
         loadAuctionState(),
@@ -390,8 +443,28 @@ const AuctionControl = () => {
       }
     } catch (err) {
       console.error(err);
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, [loadAuctionState, loadAvailablePlayers, loadTeams, loadCurrentPlayer]);
+
+  // Light state-only refresh for the polling loop — players/teams load on
+  // mount and after operator actions, not on every tick.
+  const refreshStateOnly = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    try {
+      const state = await loadAuctionState();
+      await loadCurrentPlayer(state?.current_player_id, availablePlayersRef.current);
+      if (state?.current_team_id) {
+        setSelectedTeamId((prev) => prev || state.current_team_id);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      refreshInFlightRef.current = false;
+    }
+  }, [loadAuctionState, loadCurrentPlayer]);
 
   // Initial boot
   useEffect(() => {
@@ -429,17 +502,57 @@ const AuctionControl = () => {
     };
   }, [eventId, token, authLoading, currentUser, authHeaders, loadAuctionState, loadAvailablePlayers, loadTeams, loadCurrentPlayer]);
 
-  // Light polling — auction state + available players only (skip when tab hidden / busy)
+  // Live Firestore listener — the auction_state doc is pushed on every bid,
+  // so all open screens update instantly. Falls back to polling when the
+  // listener cannot attach (e.g. Firestore rules deny the read).
+  const handleLiveState = useCallback((docState) => {
+    applyServerState(docState);
+    loadCurrentPlayer(docState.current_player_id, availablePlayersRef.current);
+    if (docState.current_team_id) {
+      setSelectedTeamId((prev) => prev || docState.current_team_id);
+    }
+  }, [applyServerState, loadCurrentPlayer]);
+
+  const liveSync = useAuctionStateListener(eventId, {
+    enabled: Boolean(token && currentUser && !authLoading),
+    onState: handleLiveState,
+  });
+
+  // Polling — light state-only ticks while the listener is down, with a full
+  // pool refresh every few ticks; a slow safety refresh while it is live.
+  // The in-flight guard stops cycles piling up on a slow backend.
   const refreshCoreRef = useRef(refreshCore);
   refreshCoreRef.current = refreshCore;
+  const refreshStateOnlyRef = useRef(refreshStateOnly);
+  refreshStateOnlyRef.current = refreshStateOnly;
   useEffect(() => {
     if (!eventId || !token || authLoading || !currentUser) return undefined;
+    if (liveSync) {
+      const id = setInterval(() => {
+        if (document.hidden) return;
+        refreshCoreRef.current({ force: true });
+      }, LIVE_SAFETY_MS);
+      const onVisible = () => {
+        if (!document.hidden) refreshCoreRef.current({ force: true });
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => {
+        clearInterval(id);
+        document.removeEventListener('visibilitychange', onVisible);
+      };
+    }
+    let ticks = 0;
     const id = setInterval(() => {
       if (document.hidden || busyRef.current) return;
-      refreshCoreRef.current();
+      ticks += 1;
+      if (ticks % FALLBACK_FULL_REFRESH_EVERY === 0) {
+        refreshCoreRef.current({ force: true });
+      } else {
+        refreshStateOnlyRef.current();
+      }
     }, POLL_MS);
     return () => clearInterval(id);
-  }, [eventId, token, authLoading, currentUser]);
+  }, [eventId, token, authLoading, currentUser, liveSync]);
 
   const timerPubRef = useRef({ active: null, seconds: null });
   const bootLoadingRef = useRef(true);
@@ -536,6 +649,27 @@ const AuctionControl = () => {
     return h.slice(-8).reverse();
   }, [auctionState?.bid_history]);
 
+  // Operator bidding (issue #94): increment ladder from the event rules
+  // (default +5k < 50k, +10k < 100k, +20k above) and the next amount for
+  // the lot on the block. The server recomputes this authoritatively
+  // when a logo tap posts a bid with no amount.
+  const incrementTiers = useMemo(
+    () => normalizeTiers(event?.rules?.bid_increment_tiers),
+    [event?.rules?.bid_increment_tiers]
+  );
+  const nextBid = useMemo(() => {
+    if (!currentPlayer) return null;
+    try {
+      return nextBidAmount(
+        auctionState?.current_bid,
+        currentPlayer.base_price,
+        incrementTiers
+      );
+    } catch {
+      return null;
+    }
+  }, [auctionState?.current_bid, currentPlayer, incrementTiers]);
+
   const meta = statusMeta(auctionState?.status);
 
   // —— actions ——
@@ -564,6 +698,29 @@ const AuctionControl = () => {
       toast.success('Auction paused');
       await refreshCore({ force: true });
     }, 'Failed to pause');
+
+  // Display-board mode (player card vs team stats) — the boards follow
+  // the Firestore auction_state doc, so flip the switch optimistically
+  // and revert only if the write fails.
+  const displayMode = auctionState?.display_mode || 'player';
+  const changeDisplayMode = useCallback(
+    async (mode) => {
+      if (mode === displayMode || displayModeBusy) return;
+      setDisplayModeBusy(true);
+      setAuctionState((prev) => (prev ? { ...prev, display_mode: mode } : prev));
+      try {
+        await setDisplayMode(eventId, mode, authHeaders, (url, body, config) =>
+          axios.post(url, body, config)
+        );
+      } catch (error) {
+        setAuctionState((prev) => (prev ? { ...prev, display_mode: displayMode } : prev));
+        toast.error('Could not switch the display board');
+      } finally {
+        setDisplayModeBusy(false);
+      }
+    },
+    [displayMode, displayModeBusy, eventId, authHeaders]
+  );
 
   const applyPlayerOnBlockLocally = useCallback(
     (playerId, playerSnap) => {
@@ -757,48 +914,193 @@ const AuctionControl = () => {
     });
   };
 
-  const recordBid = () =>
-    withBusy(async () => {
-      if (!currentPlayer) {
-        toast.error('No player on the block');
-        return;
-      }
-      if (!selectedTeamId) {
-        toast.error('Select the bidding team');
-        return;
-      }
-      const amount = parseInt(salePrice, 10);
-      if (!amount || amount <= 0) {
-        toast.error('Enter a bid amount');
-        return;
-      }
-      const minBid = (auctionState?.current_bid || currentPlayer.base_price || 0) + 0;
-      // Must be strictly higher than current bid if one exists
-      if (auctionState?.current_bid != null && amount <= auctionState.current_bid) {
-        toast.error(`Bid must be higher than ${money(auctionState.current_bid)}`);
-        return;
-      }
-      if (amount < (currentPlayer.base_price || 0)) {
-        toast.error(`Bid must be at least base price ${money(currentPlayer.base_price)}`);
-        return;
-      }
-      await axios.post(
-        `${API}/bids/organizer-place`,
-        {
-          player_id: currentPlayer.id,
-          event_id: eventId,
-          team_id: selectedTeamId,
-          amount,
-        },
-        { headers: authHeaders() }
-      );
-      const teamName = teams.find((t) => t.id === selectedTeamId)?.name || 'Team';
-      toast.success(`Bid recorded: ${teamName} · ${money(amount)}`);
-      // Reset timer locally for next call window
-      setTimerSeconds(defaultTimer);
-      setTimerActive(true);
-      await refreshCore({ force: true });
-    }, 'Failed to record bid');
+  // Fire a bid mutation in the background, in click order. The UI already
+  // shows the optimistic result; on success we re-read the server state to
+  // confirm, on failure we toast and reload server truth (reverting).
+  const saveBidInBackground = useCallback((request, { optimisticId, revertMessage } = {}) => {
+    const run = bidQueueRef.current.then(request, request);
+    bidQueueRef.current = run.catch(() => {});
+    run
+      .then(() => {
+        loadAuctionState().catch(() => {});
+      })
+      .catch((e) => {
+        if (optimisticId && optimisticBidRef.current?.id === optimisticId) {
+          optimisticBidRef.current = null;
+        }
+        toast.error(
+          e.response?.data?.detail || revertMessage || 'Bid did not save — refreshing'
+        );
+        refreshCore({ force: true });
+      });
+  }, [loadAuctionState, refreshCore]);
+
+  const recordBid = () => {
+    if (!currentPlayer) {
+      toast.error('No player on the block');
+      return;
+    }
+    if (!selectedTeamId) {
+      toast.error('Select the bidding team');
+      return;
+    }
+    const amount = parseInt(salePrice, 10);
+    if (!amount || amount <= 0) {
+      toast.error('Enter a bid amount');
+      return;
+    }
+    // Must be strictly higher than current bid if one exists
+    if (auctionState?.current_bid != null && amount <= auctionState.current_bid) {
+      toast.error(`Bid must be higher than ${money(auctionState.current_bid)}`);
+      return;
+    }
+    if (amount < (currentPlayer.base_price || 0)) {
+      toast.error(`Bid must be at least base price ${money(currentPlayer.base_price)}`);
+      return;
+    }
+    const teamName = teams.find((t) => t.id === selectedTeamId)?.name || 'Team';
+    const entry = {
+      id: `optimistic-${Date.now()}-${selectedTeamId}`,
+      player_id: currentPlayer.id,
+      event_id: eventId,
+      team_id: selectedTeamId,
+      team_name: teamName,
+      amount,
+      timestamp: new Date().toISOString(),
+      pending: true,
+    };
+    // Show the bid immediately — the save happens in the background.
+    optimisticBidRef.current = {
+      id: entry.id,
+      playerId: currentPlayer.id,
+      eventId,
+      teamId: selectedTeamId,
+      teamName,
+      amount,
+      timestamp: entry.timestamp,
+    };
+    setAuctionState((prev) => applyBidToState(prev, entry));
+    setSalePrice(String(amount));
+    setTimerSeconds(defaultTimer);
+    setTimerActive(true);
+    saveBidInBackground(
+      () =>
+        axios.post(
+          `${API}/bids/organizer-place`,
+          {
+            player_id: currentPlayer.id,
+            event_id: eventId,
+            team_id: selectedTeamId,
+            amount,
+          },
+          { headers: authHeaders() }
+        ),
+      { optimisticId: entry.id, revertMessage: 'Failed to record bid' }
+    );
+  };
+
+  // Operator bidding (issue #94): tap a team logo to place the next bid
+  // at the rule amount. No amount is sent — the server computes it from
+  // the event's increment tiers, so a stale panel can never misprice a bid.
+  // The bid shows instantly; the POST runs in the background.
+  const placeRuleBid = (teamId) => {
+    if (!currentPlayer) {
+      toast.error('No player on the block');
+      return;
+    }
+    if (nextBid == null) {
+      toast.error('Next bid amount is not available');
+      return;
+    }
+    const teamName = teams.find((t) => t.id === teamId)?.name || 'Team';
+    const amount = nextBid;
+    const entry = {
+      id: `optimistic-${Date.now()}-${teamId}`,
+      player_id: currentPlayer.id,
+      event_id: eventId,
+      team_id: teamId,
+      team_name: teamName,
+      amount,
+      timestamp: new Date().toISOString(),
+      pending: true,
+    };
+    optimisticBidRef.current = {
+      id: entry.id,
+      playerId: currentPlayer.id,
+      eventId,
+      teamId,
+      teamName,
+      amount,
+      timestamp: entry.timestamp,
+    };
+    setAuctionState((prev) => applyBidToState(prev, entry));
+    setSelectedTeamId(teamId);
+    setSalePrice(String(amount));
+    setTimerSeconds(defaultTimer);
+    setTimerActive(true);
+    saveBidInBackground(
+      () =>
+        axios.post(
+          `${API}/bids/organizer-place`,
+          { player_id: currentPlayer.id, event_id: eventId, team_id: teamId },
+          { headers: authHeaders() }
+        ),
+      { optimisticId: entry.id, revertMessage: 'Failed to record bid' }
+    );
+  };
+
+  const undoLastBid = () => {
+    if (!currentPlayer || recentBids.length === 0) {
+      toast.error('No bid to undo');
+      return;
+    }
+    setAuctionState((prev) => applyUndoToState(prev, currentPlayer.id));
+    setEditAmount(null);
+    // The undone bid is gone locally even if its save was still queued —
+    // the undo runs after it in the queue, so the server undoes the same bid.
+    if (optimisticBidRef.current?.playerId === currentPlayer.id) {
+      optimisticBidRef.current = null;
+    }
+    saveBidInBackground(
+      () =>
+        axios.post(
+          `${API}/bids/undo-last`,
+          { player_id: currentPlayer.id, event_id: eventId },
+          { headers: authHeaders() }
+        ),
+      { revertMessage: 'Failed to undo bid' }
+    );
+  };
+
+  const saveEditedBid = () => {
+    if (!currentPlayer || recentBids.length === 0) return;
+    const latest = recentBids[0];
+    const amount = parseInt(editAmount, 10);
+    if (!amount || amount <= 0) {
+      toast.error('Enter a bid amount');
+      return;
+    }
+    setAuctionState((prev) => applyEditToState(prev, currentPlayer.id, amount));
+    setEditAmount(null);
+    saveBidInBackground(
+      async () => {
+        // The latest bid may still carry a client-side id (tapped moments
+        // ago) — re-read the server state in the queue to get its real id.
+        const state = await loadAuctionState();
+        const history = state?.bid_history || [];
+        const latestServer = [...history]
+          .reverse()
+          .find((b) => b?.player_id === currentPlayer.id);
+        const bidId = latestServer?.id || latest.id;
+        await axios.post(
+          `${API}/bids/${bidId}/edit`,
+          { player_id: currentPlayer.id, event_id: eventId, amount },
+          { headers: authHeaders() }
+        );
+      },
+      { revertMessage: 'Failed to edit bid' }
+    );
+  };
 
   const sellPlayer = () =>
     withBusy(async () => {
@@ -912,6 +1214,14 @@ const AuctionControl = () => {
             teamName={soldFlash.teamName}
             price={soldFlash.price}
             photoUrl={soldFlash.photoUrl}
+            playerNumber={soldFlash.playerNumber}
+            teamLogoUrl={
+              soldFlash.teamName
+                ? convertGoogleDriveUrl(
+                    teams.find((t) => t.name === soldFlash.teamName)?.logo_url
+                  )
+                : undefined
+            }
             className="fixed inset-0 z-50"
             onDismiss={() => setSoldFlash(null)}
           />
@@ -945,6 +1255,11 @@ const AuctionControl = () => {
                   <ExternalLink className="ml-1 h-3 w-3 opacity-60" />
                 </Button>
               </a>
+              <DisplayModeSwitch
+                mode={displayMode}
+                busy={displayModeBusy}
+                onChange={changeDisplayMode}
+              />
               <Link to={`/admin/sold-players/${eventId}`}>
                 <Button
                   variant="outline"
@@ -983,6 +1298,16 @@ const AuctionControl = () => {
                 >
                   <Settings className="mr-1.5 h-4 w-4" />
                   Settings
+                </Button>
+              </Link>
+              <Link to={`/admin/display-board/${eventId}`}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                >
+                  <Palette className="mr-1.5 h-4 w-4" />
+                  Board style
                 </Button>
               </Link>
               <Button
@@ -1235,29 +1560,43 @@ const AuctionControl = () => {
               </CardContent>
             </Card>
 
-            {/* Team grid for quick pick */}
+            {/* Operator bidding — tap a logo to bid (issue #94) */}
             <Card className="glass border-white/15">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base text-white">Teams · remaining budget</CardTitle>
+                <CardTitle className="text-base text-white">
+                  Operator bidding
+                  {nextBid != null && (
+                    <span className="ml-2 text-sm font-semibold text-emerald-300">
+                      · next bid {money(nextBid)}
+                    </span>
+                  )}
+                </CardTitle>
                 <p className="text-xs text-white/45">
-                  Tap a team to sell to. Full budgets and squads live under Teams.
+                  Tap a team&apos;s logo to place the next bid at the rule amount
+                  (base {currentPlayer ? money(currentPlayer.base_price) : '—'} first,
+                  then +5k until 50k, +10k until 100k, +20k after — or as set in
+                  Event settings). The highlighted team holds the current bid.
+                  Team selection for a sale still uses the Team dropdown above.
                 </p>
               </CardHeader>
               <CardContent>
                 {teams.length === 0 ? (
                   <p className="text-sm text-white/50">No teams yet.</p>
+                ) : !currentPlayer ? (
+                  <p className="text-sm text-white/50">
+                    Put a player on the block to start operator bidding.
+                  </p>
                 ) : (
                   <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5">
                     {teams.map((team) => (
                       <TeamChip
                         key={team.id}
                         team={team}
-                        selected={selectedTeamId === team.id}
+                        selected={auctionState?.current_team_id === team.id}
                         disabled={
-                          !!currentPlayer &&
-                          (team.remaining ?? 0) < (currentPlayer.base_price || 0)
+                          nextBid == null || (team.remaining ?? 0) < nextBid
                         }
-                        onSelect={setSelectedTeamId}
+                        onSelect={placeRuleBid}
                       />
                     ))}
                   </div>
@@ -1268,29 +1607,91 @@ const AuctionControl = () => {
             {/* Bid call trail for this lot */}
             <Card className="glass border-white/15">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base text-white">Bid calls (this player)</CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-base text-white">Bid calls (this player)</CardTitle>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    disabled={busy || recentBids.length === 0}
+                    onClick={undoLastBid}
+                    title="Revert the last bid call"
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                    Undo last bid
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent>
                 {recentBids.length === 0 ? (
                   <p className="text-sm text-white/45">
-                    No bids yet — select team, set amount, click Record bid.
+                    No bids yet — tap a team logo to bid at the rule amount, or
+                    select team, set amount, click Record bid.
                   </p>
                 ) : (
                   <ul className="max-h-48 divide-y divide-white/10 overflow-y-auto">
-                    {[...recentBids].reverse().map((bid, i) => (
-                      <li
-                        key={`${bid.timestamp || i}-${bid.amount}-${bid.team_id || bid.team_name}`}
-                        className="flex items-center justify-between gap-2 py-2 text-sm"
-                      >
-                        <span className="min-w-0 truncate text-white/75">
-                          <span className="mr-2 text-white/35">{recentBids.length - i}.</span>
-                          {bid.team_name || bid.team_id || 'Team'}
-                        </span>
-                        <span className="shrink-0 font-semibold tabular-nums text-emerald-300">
-                          {money(bid.amount)}
-                        </span>
-                      </li>
-                    ))}
+                    {[...recentBids].reverse().map((bid, i) => {
+                      const isLatest = i === recentBids.length - 1;
+                      const editing = isLatest && editAmount !== null;
+                      return (
+                        <li
+                          key={`${bid.timestamp || i}-${bid.amount}-${bid.team_id || bid.team_name}`}
+                          className="flex items-center justify-between gap-2 py-2 text-sm"
+                        >
+                          <span className="min-w-0 truncate text-white/75">
+                            <span className="mr-2 text-white/35">{recentBids.length - i}.</span>
+                            {bid.team_name || bid.team_id || 'Team'}
+                          </span>
+                          {editing ? (
+                            <span className="flex shrink-0 items-center gap-1">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={editAmount}
+                                onChange={(e) => setEditAmount(e.target.value)}
+                                className="h-7 w-28 border-white/20 bg-white/5 text-white"
+                                aria-label="Corrected bid amount"
+                              />
+                              <Button
+                                size="sm"
+                                className="h-7 bg-emerald-600 px-2 text-white hover:bg-emerald-700"
+                                disabled={busy}
+                                onClick={saveEditedBid}
+                              >
+                                Save
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 border-white/20 bg-white/5 px-2 text-white hover:bg-white/10"
+                                disabled={busy}
+                                onClick={() => setEditAmount(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </span>
+                          ) : (
+                            <span className="flex shrink-0 items-center gap-1">
+                              <span className="font-semibold tabular-nums text-emerald-300">
+                                {money(bid.amount)}
+                              </span>
+                              {isLatest && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 px-1.5 text-white/50 hover:bg-white/10 hover:text-white"
+                                  disabled={busy}
+                                  onClick={() => setEditAmount(String(bid.amount))}
+                                  title="Correct the latest bid amount"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </CardContent>

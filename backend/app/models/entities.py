@@ -67,6 +67,21 @@ class Event(Base):
     has_registration_limit: Mapped[bool] = mapped_column(Boolean, default=False)
     registration_limit: Mapped[Optional[int]] = mapped_column(Integer)
     registration_form_config: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    # Stored player serial numbers (issue #91): first number assigned
+    # in this event (default 1).
+    serial_starting_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    # Player-card template config (issue #92): field-visibility toggles
+    # for the player card (LED wall + PDF export). NULL = never
+    # configured; the frontend treats that as "show everything".
+    player_card_config: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=True
+    )
+    # Display-board template (issue #95): midnight / emerald / royal.
+    board_theme: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="midnight", server_default="midnight"
+    )
     raw_firestore: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
 
     categories: Mapped[list["Category"]] = relationship(back_populates="event")
@@ -124,6 +139,10 @@ class Player(Base):
         Index("ix_players_event_status", "event_id", "status"),
         Index("ix_players_category_id", "category_id"),
         Index("ix_players_sold_team_status", "sold_to_team_id", "status"),
+        # Stored serial numbers (issue #91) are unique per event.
+        UniqueConstraint(
+            "event_id", "serial_number", name="uq_players_event_serial"
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -151,6 +170,10 @@ class Player(Base):
     identity_proof_url: Mapped[Optional[str]] = mapped_column(Text)
     is_priority: Mapped[bool] = mapped_column(Boolean, default=False)
     extra_fields: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    # Stored serial number (issue #91): unique per event, assigned at
+    # approval starting from the event's serial_starting_number.
+    # NULL for players created before the backfill ran.
+    serial_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     raw_firestore: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
 
     category: Mapped["Category"] = relationship(back_populates="players")

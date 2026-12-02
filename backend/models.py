@@ -50,6 +50,18 @@ class TokenResponse(BaseModel):
     user: UserResponse
 
 # Event Models
+class BidIncrementTier(BaseModel):
+    """One step of an event's operator-bidding increment ladder (issue #94).
+
+    The tier applies while the current bid is strictly below ``up_to``.
+    The last tier must be open-ended (``up_to`` null) so there is always
+    an increment. Default ladder (base 10k): +5k until 50k, +10k until
+    100k, +20k after.
+    """
+    up_to: Optional[int] = None
+    increment: int
+
+
 class EventRules(BaseModel):
     min_squad_size: int = 11
     max_squad_size: int = 18
@@ -57,6 +69,10 @@ class EventRules(BaseModel):
     max_foreign_players: Optional[int] = None
     timer_duration: int = 60  # seconds per player
     rtm_cards_per_team: int = 2
+    # Operator-bidding increment ladder (issue #94). None = default ladder
+    # (+5k < 50k, +10k < 100k, +20k above). Stored in Event.rules JSONB /
+    # the Firestore event doc, so no migration is needed.
+    bid_increment_tiers: Optional[List[BidIncrementTier]] = None
 
 class PaymentSettings(BaseModel):
     collect_payment: bool = False
@@ -164,6 +180,24 @@ class EventCreate(BaseModel):
     has_registration_limit: bool = False
     registration_limit: Optional[int] = None
     registration_form_config: Optional[RegistrationFormConfig] = None
+    # Stored player serial numbers (issue #91): first number assigned in
+    # this event. 1 by default; the organiser may start higher. None
+    # means "leave unchanged" on update (so a settings save that omits
+    # the field cannot clobber a configured start back to 1).
+    serial_starting_number: Optional[int] = None
+    # Player-card template config (issue #92): which template fields
+    # are visible on the LED-wall card and the PDF export. None means
+    # "leave unchanged" on update; the frontend sends the full config
+    # (see frontend/src/lib/playerCardConfig.js) when the organiser
+    # saves the card settings. Unknown keys are ignored client-side.
+    player_card_config: Optional[Dict[str, Any]] = None
+
+    @field_validator("serial_starting_number")
+    @classmethod
+    def _serial_start_at_least_one(cls, v: Optional[int]) -> Optional[int]:
+        if v is not None and v < 1:
+            raise ValueError("serial_starting_number must be at least 1")
+        return v
 
 class Event(BaseModel):
     id: str
@@ -175,6 +209,12 @@ class Event(BaseModel):
     logo_url: Optional[str] = None
     organizer_logo_url: Optional[str] = None
     banner_url: Optional[str] = None
+    # Display-board template (issue #95): one of midnight / emerald / royal.
+    # Defaults to midnight (the look the boards shipped with) for events
+    # created before this field existed. Set via
+    # PUT /auctions/{event_id}/board-theme only — the full-event PUT
+    # deliberately leaves it out so an event edit can never reset it.
+    board_theme: str = "midnight"
     created_at: str
     created_by: str
     organizer_name: Optional[str] = None
@@ -183,6 +223,25 @@ class Event(BaseModel):
     has_registration_limit: bool = False
     registration_limit: Optional[int] = None
     registration_form_config: Optional[Dict[str, Any]] = None
+    # Stored player serial numbers (issue #91): first number assigned in
+    # this event (default 1). Old docs without the field read as 1.
+    serial_starting_number: int = 1
+    # Player-card template config (issue #92): field-visibility toggles
+    # for the player card (LED wall + PDF export). None = never
+    # configured; the frontend treats that as "show everything".
+    player_card_config: Optional[Dict[str, Any]] = None
+
+
+class BoardThemeUpdate(BaseModel):
+    """Display-board template choice (issue #95)."""
+
+    board_theme: str
+
+
+class DisplayModeUpdate(BaseModel):
+    """Display-board mode choice: ``player`` card or ``teams`` scoreboard."""
+
+    mode: str
 
 # Category Models
 class CategoryCreate(BaseModel):
@@ -444,6 +503,10 @@ class PlayerStats(BaseModel):
     matches: Optional[int] = None
     runs: Optional[int] = None
     wickets: Optional[int] = None
+    # Strike rate (issue #92): the fourth stat on the player-card
+    # template (e.g. 142.6). Kept as a float; formatted with one decimal
+    # on the card.
+    strike_rate: Optional[float] = None
     goals: Optional[int] = None
     assists: Optional[int] = None
     custom: Optional[Dict[str, Any]] = None
@@ -471,6 +534,10 @@ class Player(BaseModel):
     name: str
     category_id: str
     base_price: int
+    # Stored serial number (issue #91): unique per event, assigned at
+    # approval starting from the event's serial_starting_number.
+    # None for players created before the backfill ran.
+    serial_number: Optional[int] = None
     current_price: Optional[int] = None
     photo_url: Optional[str] = None
     age: Optional[int] = None
@@ -555,12 +622,13 @@ class AuctionState(BaseModel):
     # Ephemeral broadcast UI (stored in raw_firestore / firestore doc)
     last_result: Optional[Dict[str, Any]] = None
     spin: Optional[Dict[str, Any]] = None
-    # Display-board serial number (issue #83): the player on the block is
-    # serial completed + 1 (completed = sold + unsold in this event); a
-    # just-sold/unsold player is serial completed. total_players is all
-    # players in the event. None when the counts are unavailable.
+    # Display-board mode (player card vs teams scoreboard): stored in
+    # raw_firestore / firestore doc, defaults to "player" for old docs.
+    display_mode: str = "player"
+    # Display-board serial number (issue #91): the STORED serial_number
+    # of the player on the block (assigned at approval, unique per
+    # event). Replaces the computed Player N of M from issues #83/#87/#89.
     player_number: Optional[int] = None
-    total_players: Optional[int] = None
     # Admin countdown control: {running, remaining, duration, updated_at}
     timer: Optional[Dict[str, Any]] = None
 

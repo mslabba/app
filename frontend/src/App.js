@@ -35,6 +35,7 @@ import Settings from '@/pages/Settings';
 import PaymentGatewaySettings from '@/pages/PaymentGatewaySettings';
 import EventPayments from '@/pages/EventPayments';
 import EventSettings from '@/pages/EventSettings';
+import DisplayBoardSettings from '@/pages/DisplayBoardSettings';
 import EventMembers from '@/pages/EventMembers';
 import EventSchedule from '@/pages/EventSchedule';
 import OrganizerOnboarding from '@/pages/OrganizerOnboarding';
@@ -301,6 +302,14 @@ function App() {
               element={
                 <ProtectedRoute requireSuperAdmin>
                   <EventSettings />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/display-board/:eventId"
+              element={
+                <ProtectedRoute requireSuperAdmin>
+                  <DisplayBoardSettings />
                 </ProtectedRoute>
               }
             />

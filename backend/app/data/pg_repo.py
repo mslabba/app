@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.data.serializers import (
@@ -180,6 +180,8 @@ def create_event(data: dict[str, Any]) -> dict[str, Any]:
             has_registration_limit=bool(data.get("has_registration_limit")),
             registration_limit=data.get("registration_limit"),
             registration_form_config=data.get("registration_form_config"),
+            serial_starting_number=data.get("serial_starting_number") or 1,
+            player_card_config=data.get("player_card_config"),
         )
         s.add(e)
         s.commit()
@@ -370,62 +372,53 @@ def list_players_for_event(
         return [player_to_dict(p) for p in players]
 
 
-def get_player_counts(event_id: str) -> dict[str, int]:
-    """Cheap counts for the display-board serial number (issue #83).
+def _serial_start_for_event(s: Session, event_id: Optional[str]) -> int:
+    """First serial number for an event (issue #91); 1 when unset."""
+    if not event_id:
+        return 1
+    event = s.get(Event, event_id)
+    start = getattr(event, "serial_starting_number", None) if event else None
+    return int(start) if start else 1
 
-    Returns {"total": <players in event>, "completed": <sold + unsold>}.
-    The player on the block is serial completed + 1; a just-sold/unsold
-    player is serial completed. Mirrors list_players_for_event: players
-    linked only via category count when none carries the event_id.
-    """
-    with _session() as s:
-        total = (
-            s.scalar(
-                select(func.count())
-                .select_from(Player)
-                .where(Player.event_id == event_id)
-            )
-            or 0
-        )
-        completed = (
-            s.scalar(
-                select(func.count())
-                .select_from(Player)
-                .where(
-                    Player.event_id == event_id,
-                    Player.status.in_(["sold", "unsold"]),
-                )
-            )
-            or 0
-        )
-        if total == 0:
-            cat_ids = [
-                c.id
-                for c in s.scalars(
-                    select(Category).where(Category.event_id == event_id)
-                ).all()
-            ]
-            if cat_ids:
-                total = (
-                    s.scalar(
-                        select(func.count())
-                        .select_from(Player)
-                        .where(Player.category_id.in_(cat_ids))
-                    )
-                    or 0
-                )
-                completed = (
-                    s.scalar(
-                        select(func.count())
-                        .select_from(Player)
-                        .where(
-                            Player.category_id.in_(cat_ids),
-                            Player.status.in_(["sold", "unsold"]),
-                        )
-                    )
-                    or 0
-                )
-        return {"total": int(total), "completed": int(completed)}
+
+def _event_player_rows(s: Session, event_id: str) -> list[Player]:
+    """Players of an event, by event_id, falling back to the event's
+    categories (mirrors list_players_for_event — older rows carry only
+    category_id)."""
+    rows = list(
+        s.scalars(select(Player).where(Player.event_id == event_id)).all()
+    )
+    if rows:
+        return rows
+    cat_ids = [
+        c.id
+        for c in s.scalars(
+            select(Category).where(Category.event_id == event_id)
+        ).all()
+    ]
+    if not cat_ids:
+        return []
+    return list(
+        s.scalars(select(Player).where(Player.category_id.in_(cat_ids))).all()
+    )
+
+
+def _max_serial_number(s: Session, event_id: str) -> Optional[int]:
+    """Highest stored serial number in the event, or None if none yet."""
+    serials = [
+        p.serial_number
+        for p in _event_player_rows(s, event_id)
+        if p.serial_number is not None
+    ]
+    return max(serials) if serials else None
+
+
+def _next_serial_number(s: Session, event_id: str) -> int:
+    """Next stored serial for the event (issue #91): one past the
+    highest already assigned, never below the event's starting number."""
+    start = _serial_start_for_event(s, event_id)
+    top = _max_serial_number(s, event_id)
+    return max(start, top + 1) if top is not None else start
 
 
 def get_player(player_id: str) -> Optional[dict[str, Any]]:
@@ -603,6 +596,26 @@ def set_timer_state(event_id: str, timer: Optional[dict[str, Any]]) -> dict[str,
         return auction_state_to_dict(state)
 
 
+def set_display_mode(event_id: str, mode: str) -> dict[str, Any]:
+    """Store the organizer-chosen board display mode (player/teams).
+
+    No ``display_mode`` column on AuctionState — it rides in the
+    ``raw_firestore`` meta dict, the same way ``last_result``/``spin``/
+    ``timer`` do, and ``auction_state_to_dict`` reads it back.
+    """
+    with _session() as s:
+        state = s.get(AuctionState, event_id)
+        if not state:
+            state = AuctionState(event_id=event_id, status="not_started", timer_duration=60)
+            s.add(state)
+        meta = _meta_dict(state)
+        meta["display_mode"] = mode
+        state.raw_firestore = meta
+        s.commit()
+        s.refresh(state)
+        return auction_state_to_dict(state)
+
+
 def _set_last_result(state: AuctionState, result: dict[str, Any]) -> None:
     """Persist brief sold/unsold snapshot for public boards (12s UI window)."""
     meta = _meta_dict(state)
@@ -729,12 +742,19 @@ def create_player(data: dict[str, Any]) -> dict[str, Any]:
             cat = s.get(Category, data["category_id"])
             if cat:
                 event_id = cat.event_id
+        # Stored serial (issue #91): honour an explicit number (bulk
+        # upload assigns its own sequence), otherwise take the next one
+        # for the event.
+        serial_number = data.get("serial_number")
+        if serial_number is None and event_id:
+            serial_number = _next_serial_number(s, event_id)
         p = Player(
             id=data["id"],
             event_id=event_id,
             category_id=data["category_id"],
             name=data["name"],
             base_price=data.get("base_price") or 0,
+            serial_number=serial_number,
             current_price=data.get("current_price"),
             photo_url=data.get("photo_url"),
             age=data.get("age"),
@@ -907,6 +927,9 @@ def approve_registration_atomic(
             category_id=category_id,
             name=r.name or "Unknown",
             base_price=base_price,
+            # Stored serial (issue #91): next number for the event,
+            # starting from the event's serial_starting_number.
+            serial_number=_next_serial_number(s, r.event_id or cat.event_id),
             age=r.age,
             position=r.position,
             specialty=r.specialty,
@@ -925,7 +948,59 @@ def approve_registration_atomic(
         r.approved_at = datetime.now(timezone.utc)
         r.player_id = player_id
         s.commit()
-        return {"player_id": player_id, "registration_id": registration_id}
+        return {
+            "player_id": player_id,
+            "registration_id": registration_id,
+            "serial_number": p.serial_number,
+        }
+
+
+def backfill_serial_numbers(event_id: str) -> dict[str, int]:
+    """Assign stored serials to already-approved players (issue #91).
+
+    Players that already have a serial keep it; unnumbered players get
+    the next numbers in approval order (registration approved_at, then
+    id for players with no registration). Idempotent: re-running assigns
+    only players that are still unnumbered, continuing after the
+    highest serial already assigned.
+    """
+    with _session() as s:
+        players = _event_player_rows(s, event_id)
+        numbered = [p for p in players if p.serial_number is not None]
+        unnumbered = [p for p in players if p.serial_number is None]
+        if not unnumbered:
+            return {
+                "assigned": 0,
+                "already_numbered": len(numbered),
+                "total_players": len(players),
+            }
+        approved_at: dict[str, Optional[datetime]] = {}
+        regs = s.scalars(
+            select(PlayerRegistration).where(
+                PlayerRegistration.event_id == event_id,
+                PlayerRegistration.status == "approved",
+                PlayerRegistration.player_id.isnot(None),
+            )
+        ).all()
+        for reg in regs:
+            if reg.player_id:
+                approved_at[reg.player_id] = reg.approved_at
+        far_future = datetime.max.replace(tzinfo=timezone.utc)
+        unnumbered.sort(
+            key=lambda p: (approved_at.get(p.id) or far_future, p.id)
+        )
+        start = _serial_start_for_event(s, event_id)
+        top = max((p.serial_number for p in numbered), default=None)
+        nxt = max(start, top + 1) if top is not None else start
+        for p in unnumbered:
+            p.serial_number = nxt
+            nxt += 1
+        s.commit()
+        return {
+            "assigned": len(unnumbered),
+            "already_numbered": len(numbered),
+            "total_players": len(players),
+        }
 
 
 def make_unsold_available(event_id: str) -> int:
@@ -1082,6 +1157,101 @@ def place_bid_atomic(
             state.current_player_id = player_id
         s.commit()
         return bid_to_dict(bid)
+
+
+def _latest_bids_for_player(s, *, event_id: str, player_id: str):
+    """Bids for one lot, newest first (ties broken by id for stability)."""
+    return s.scalars(
+        select(Bid)
+        .where(Bid.event_id == event_id, Bid.player_id == player_id)
+        .order_by(Bid.created_at.desc().nullslast(), Bid.id.desc())
+    ).all()
+
+
+def undo_last_bid_atomic(event_id: str, player_id: str) -> dict[str, Any]:
+    """Revert the latest bid for a lot (issue #94 operator undo).
+
+    Deletes the latest bid row and restores the auction state to the
+    previous bid (or clears current bid/team when none remains).
+    Raises ValueError when there is no bid to undo or no auction state.
+    """
+    with _session() as s:
+        state = s.execute(
+            select(AuctionState).where(AuctionState.event_id == event_id).with_for_update()
+        ).scalar_one_or_none()
+        if not state:
+            raise ValueError("Auction not started")
+        bids = _latest_bids_for_player(s, event_id=event_id, player_id=player_id)
+        if not bids:
+            raise ValueError("No bids to undo for this player")
+        undone = bids[0]
+        s.delete(undone)
+        previous = bids[1] if len(bids) > 1 else None
+        if previous:
+            state.current_bid = previous.amount
+            state.current_team_id = previous.team_id
+            state.current_team_name = previous.team_name
+            state.timer_started_at = previous.created_at
+        else:
+            state.current_bid = None
+            state.current_team_id = None
+            state.current_team_name = None
+            state.timer_started_at = None
+        s.commit()
+        return {
+            "undone_bid": bid_to_dict(undone),
+            "current_bid": state.current_bid,
+            "current_team_id": state.current_team_id,
+            "current_team_name": state.current_team_name,
+        }
+
+
+def edit_last_bid_atomic(
+    event_id: str, player_id: str, bid_id: str, new_amount: int
+) -> dict[str, Any]:
+    """Correct the amount of the latest bid for a lot (issue #94 manual edit).
+
+    Only the latest bid for the player may be edited, and the new amount
+    must stay above the previous bid (or at/above the player's base price
+    when it is the only bid) and within the bidding team's remaining
+    budget. Raises ValueError otherwise.
+    """
+    with _session() as s:
+        state = s.execute(
+            select(AuctionState).where(AuctionState.event_id == event_id).with_for_update()
+        ).scalar_one_or_none()
+        if not state:
+            raise ValueError("Auction not started")
+        bids = _latest_bids_for_player(s, event_id=event_id, player_id=player_id)
+        if not bids:
+            raise ValueError("No bids to edit for this player")
+        latest = bids[0]
+        if latest.id != bid_id:
+            raise ValueError("Only the latest bid for this player can be edited")
+        if int(new_amount) <= 0:
+            raise ValueError("Bid amount must be a positive integer")
+        previous = bids[1] if len(bids) > 1 else None
+        if previous:
+            if int(new_amount) <= previous.amount:
+                raise ValueError("Edited bid must be higher than the previous bid")
+        else:
+            player = s.get(Player, player_id)
+            base_price = (player.base_price or 0) if player else 0
+            if int(new_amount) < base_price:
+                raise ValueError("Edited bid must be at least the player's base price")
+        team = s.execute(
+            select(Team).where(Team.id == latest.team_id).with_for_update()
+        ).scalar_one_or_none()
+        if not team:
+            raise ValueError("Team not found")
+        if team.remaining < int(new_amount):
+            raise ValueError("Insufficient team budget")
+        latest.amount = int(new_amount)
+        state.current_bid = int(new_amount)
+        state.current_team_id = latest.team_id
+        state.current_team_name = latest.team_name
+        s.commit()
+        return bid_to_dict(latest)
 
 
 def sell_player_atomic(

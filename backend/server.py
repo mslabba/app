@@ -19,6 +19,7 @@ from firebase_config import db, firebase_auth
 from firebase_admin import firestore
 from models import *
 from auth_middleware import verify_token, get_current_user, require_super_admin, require_team_admin, require_event_organizer
+from app.board_themes import BOARD_THEME_IDS
 from app.registration_form import (
     PHOTO_TOO_LARGE_MESSAGE,
     category_price,
@@ -42,6 +43,7 @@ from app.vouchers import (
     validate_voucher,
     validate_voucher_definition,
 )
+from utils.bid_increments import next_bid_amount, normalize_tiers
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -1007,6 +1009,11 @@ async def create_auction(event_data: EventCreate, current_user: dict = Depends(r
             'payment_settings': event_data.payment_settings.model_dump() if event_data.payment_settings else {'collect_payment': False, 'registration_fee': None},
             'has_registration_limit': event_data.has_registration_limit,
             'registration_limit': event_data.registration_limit,
+            'serial_starting_number': event_data.serial_starting_number or 1,
+            # Player-card template config (issue #92); None = never
+            # configured (frontend shows every field). Firestore stores
+            # the dict as-is; Postgres stores it in the JSONB column.
+            'player_card_config': event_data.player_card_config,
             'registration_form_config': (
                 event_data.registration_form_config.model_dump()
                 if event_data.registration_form_config
@@ -1117,6 +1124,16 @@ async def update_auction(event_id: str, event_data: EventCreate, current_user: d
             'has_registration_limit': event_data.has_registration_limit,
             'registration_limit': event_data.registration_limit,
         }
+        # serial_starting_number is Optional on EventCreate: None means
+        # "leave unchanged", so a settings save that omits it cannot
+        # clobber a configured start back to 1 (issue #91).
+        if event_data.serial_starting_number is not None:
+            fields['serial_starting_number'] = event_data.serial_starting_number
+        # Player-card template config (issue #92): same None-means-
+        # unchanged rule as serial_starting_number, so a settings save
+        # that omits the card config cannot clobber it.
+        if event_data.player_card_config is not None:
+            fields['player_card_config'] = event_data.player_card_config
         if event_data.registration_form_config is not None:
             fields['registration_form_config'] = event_data.registration_form_config.model_dump()
 
@@ -1129,6 +1146,113 @@ async def update_auction(event_id: str, event_data: EventCreate, current_user: d
 
         db.collection('events').document(event_id).update(fields)
         return {"message": "Auction updated successfully"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.put("/auctions/{event_id}/board-theme")
+async def update_board_theme(event_id: str, payload: BoardThemeUpdate, current_user: dict = Depends(require_event_organizer)):
+    """Set the display-board template for an event (issue #95).
+
+    One of ``midnight`` / ``emerald`` / ``royal``; stored on the Event
+    record so both boards (organizer ``/display/:eventId`` and public
+    ``/live/:token/player``) pick it up on their next poll. Separate from
+    the full-event PUT so an event edit can never reset the choice.
+    Unknown ids are rejected (400) rather than silently coerced.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only update events you created"
+            )
+
+        theme = (payload.board_theme or "").strip().lower()
+        if theme not in BOARD_THEME_IDS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown board theme: {payload.board_theme!r}. Choose one of: {', '.join(BOARD_THEME_IDS)}"
+            )
+
+        if _USE_POSTGRES and _pg:
+            _pg.update_event(event_id, {"board_theme": theme})
+            return {"message": "Board theme updated successfully", "board_theme": theme}
+
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+
+        db.collection('events').document(event_id).update({"board_theme": theme})
+        return {"message": "Board theme updated successfully", "board_theme": theme}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+DISPLAY_MODE_IDS = ("player", "teams")
+
+
+def normalize_display_mode(mode) -> Optional[str]:
+    """Strip/lowercase a display-mode value; None when it is not a known mode."""
+    if not isinstance(mode, str):
+        return None
+    cleaned = mode.strip().lower()
+    return cleaned if cleaned in DISPLAY_MODE_IDS else None
+
+
+@api_router.post("/events/{event_id}/display-mode")
+async def update_display_mode(event_id: str, payload: DisplayModeUpdate, current_user: dict = Depends(require_event_organizer)):
+    """Set the display-board mode for an event (player card vs teams board).
+
+    ``player`` shows the player card on the board; ``teams`` shows the
+    multi-team scoreboard. Stored on the auction_state record (Postgres
+    ``raw_firestore`` meta / Firestore doc) so both boards pick it up on
+    their next poll. Organizer-only; unknown modes are rejected (400)
+    rather than silently coerced.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only update events you created"
+            )
+
+        mode = normalize_display_mode(payload.mode)
+        if mode is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown display mode: {payload.mode!r}. Choose one of: {', '.join(DISPLAY_MODE_IDS)}"
+            )
+
+        if _USE_POSTGRES and _pg:
+            state = _pg.set_display_mode(event_id, mode)
+            return {"message": "Display mode updated successfully", "display_mode": state.get("display_mode") or mode}
+
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+
+        auction_state_id = f"auction_{event_id}"
+        state_ref = db.collection("auction_state").document(auction_state_id)
+        state_doc = state_ref.get()
+        if state_doc.exists:
+            state_ref.update({"display_mode": mode})
+        else:
+            state_ref.set(
+                {
+                    "id": auction_state_id,
+                    "event_id": event_id,
+                    "status": AuctionStatus.NOT_STARTED.value,
+                    "timer_duration": 60,
+                    "display_mode": mode,
+                    "bid_history": [],
+                },
+                merge=True,
+            )
+        return {"message": "Display mode updated successfully", "display_mode": mode}
 
     except HTTPException:
         raise
@@ -2187,14 +2311,13 @@ async def public_live_player_board(token: str):
         from app.public_live import public_player_payload
 
         event_id = _resolve_broadcast_event_id(token)
-        # Display-board serial number (issue #83)
-        serial_counts = _player_serial_counts(event_id)
 
         if _USE_POSTGRES and _pg:
             event = _pg.get_event(event_id)
             if not event:
                 raise HTTPException(status_code=404, detail="Event not found")
             auction = _pg.get_auction_state(event_id)
+            _enrich_last_result_serial(auction, _pg.get_player)
             player = None
             category = None
             sold_team = None
@@ -2205,6 +2328,10 @@ async def public_live_player_board(token: str):
                 category = _pg.get_category(player['category_id'])
             if player and player.get('sold_to_team_id'):
                 sold_team = _pg.get_team(player['sold_to_team_id'])
+            # Logo of the team currently leading the bid, for the board
+            current_team = None
+            if auction and auction.get('current_team_id'):
+                current_team = _pg.get_team(auction['current_team_id'])
             sponsors = _public_sponsors_for_event(event_id)
             return public_player_payload(
                 event=event,
@@ -2213,8 +2340,7 @@ async def public_live_player_board(token: str):
                 category=category,
                 sold_team=sold_team,
                 sponsors=sponsors,
-                completed_players=serial_counts["completed"],
-                total_players=serial_counts["total"],
+                current_team=current_team,
             )
 
         if not db:
@@ -2231,9 +2357,16 @@ async def public_live_player_board(token: str):
         if auction:
             auction['id'] = state_id
 
+        def _firestore_player(player_id: str):
+            pdoc = db.collection('players').document(player_id).get()
+            return {**pdoc.to_dict(), 'id': pdoc.id} if pdoc.exists else None
+
+        _enrich_last_result_serial(auction, _firestore_player)
+
         player = None
         category = None
         sold_team = None
+        current_team = None
         if auction and auction.get('current_player_id'):
             pdoc = db.collection('players').document(auction['current_player_id']).get()
             if pdoc.exists:
@@ -2246,6 +2379,10 @@ async def public_live_player_board(token: str):
                     tdoc = db.collection('teams').document(player['sold_to_team_id']).get()
                     if tdoc.exists:
                         sold_team = {**tdoc.to_dict(), 'id': tdoc.id}
+        if auction and auction.get('current_team_id'):
+            tdoc = db.collection('teams').document(auction['current_team_id']).get()
+            if tdoc.exists:
+                current_team = {**tdoc.to_dict(), 'id': tdoc.id}
 
         sponsors = _public_sponsors_for_event(event_id)
         return public_player_payload(
@@ -2255,8 +2392,7 @@ async def public_live_player_board(token: str):
             category=category,
             sold_team=sold_team,
             sponsors=sponsors,
-            completed_players=serial_counts["completed"],
-            total_players=serial_counts["total"],
+            current_team=current_team,
         )
     except HTTPException:
         raise
@@ -3434,6 +3570,58 @@ async def migrate_registration_photos(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _event_serial_start(event: Optional[dict]) -> int:
+    """First serial number for an event (issue #91); 1 when unset."""
+    start = (event or {}).get("serial_starting_number")
+    try:
+        return int(start) if start else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _firestore_event_players(event_id: str) -> list[dict]:
+    """Players of an event in Firestore: docs carrying event_id plus
+    docs linked only via the event's categories (older approvals store
+    category_id only). Deduped by id. Single-field queries only, so no
+    composite index is needed."""
+    by_id: dict[str, dict] = {}
+    for doc in (
+        db.collection("players").where("event_id", "==", event_id).stream()
+    ):
+        by_id[doc.id] = {**(doc.to_dict() or {}), "id": doc.id}
+    cat_ids = [
+        c.id
+        for c in db.collection("categories")
+        .where("event_id", "==", event_id)
+        .stream()
+    ]
+    for cid in cat_ids:
+        for doc in (
+            db.collection("players").where("category_id", "==", cid).stream()
+        ):
+            by_id.setdefault(doc.id, {**(doc.to_dict() or {}), "id": doc.id})
+    return list(by_id.values())
+
+
+def _next_serial_number_firestore(event_id: str) -> int:
+    """Next stored serial for the event (issue #91): one past the
+    highest already assigned, never below the event's starting number."""
+    event: Optional[dict] = None
+    try:
+        event_doc = db.collection("events").document(event_id).get()
+        if event_doc.exists:
+            event = event_doc.to_dict() or {}
+    except Exception as e:
+        logger.warning("serial start lookup failed (firestore): %s", e)
+    start = _event_serial_start(event)
+    serials = [
+        p.get("serial_number")
+        for p in _firestore_event_players(event_id)
+        if isinstance(p.get("serial_number"), int)
+    ]
+    return max(start, max(serials) + 1) if serials else start
+
+
 @api_router.post("/registrations/{registration_id}/approve")
 async def approve_player_registration(registration_id: str, approval_data: ApprovalRequest, current_user: dict = Depends(require_event_organizer)):
     """Approve a player registration and convert to actual player - only event owner can approve"""
@@ -3458,6 +3646,7 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
             return {
                 "message": "Player registration approved successfully",
                 "player_id": result["player_id"],
+                "serial_number": result.get("serial_number"),
             }
 
         if not db:
@@ -3477,16 +3666,23 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
                 detail="You can only approve registrations for events you created"
             )
         
-        # Create actual player
+        # Create actual player. Stored serial (issue #91): the next
+        # number for the event, starting from its serial_starting_number.
+        # The player doc also carries event_id (bulk upload already does);
+        # older approval docs stored category_id only.
+        event_id = reg_data['event_id']
+        serial_number = _next_serial_number_firestore(event_id)
         player_id = str(uuid.uuid4())
         extra = dict(reg_data.get('extra_fields') or {})
         if reg_data.get('email') and 'email' not in extra:
             extra['email'] = reg_data.get('email')
         player_doc = {
             'id': player_id,
+            'event_id': event_id,
             'name': reg_data['name'],
             'category_id': approval_data.category_id,
             'base_price': approval_data.base_price,
+            'serial_number': serial_number,
             'age': reg_data.get('age'),
             'position': reg_data.get('position'),
             'specialty': reg_data.get('specialty'),
@@ -3514,7 +3710,11 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
             'player_id': player_id
         })
         
-        return {"message": "Player registration approved successfully", "player_id": player_id}
+        return {
+            "message": "Player registration approved successfully",
+            "player_id": player_id,
+            "serial_number": serial_number,
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -3566,6 +3766,105 @@ async def reject_player_registration(registration_id: str, current_user: dict = 
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+def _backfill_serial_numbers_firestore(event_id: str) -> dict[str, int]:
+    """Firestore half of the backfill (issue #91). See
+    backfill_serial_numbers for the contract: players that already have
+    a serial keep it; unnumbered players get the next numbers in
+    approval order. Idempotent."""
+    event_doc = db.collection("events").document(event_id).get()
+    if not event_doc.exists:
+        raise ValueError("Event not found")
+    start = _event_serial_start(event_doc.to_dict() or {})
+
+    players = _firestore_event_players(event_id)
+    numbered = [p for p in players if isinstance(p.get("serial_number"), int)]
+    unnumbered = [p for p in players if not isinstance(p.get("serial_number"), int)]
+    if not unnumbered:
+        return {
+            "assigned": 0,
+            "already_numbered": len(numbered),
+            "total_players": len(players),
+        }
+
+    # Approval order: the approved registration's approved_at.
+    # Single-field query (event_id) + Python filter, so no composite
+    # index is needed.
+    approved_at: dict[str, Optional[datetime]] = {}
+    for reg in (
+        db.collection("player_registrations")
+        .where("event_id", "==", event_id)
+        .stream()
+    ):
+        data = reg.to_dict() or {}
+        if data.get("status") == "approved" and data.get("player_id"):
+            raw = data.get("approved_at")
+            parsed: Optional[datetime] = None
+            if isinstance(raw, datetime):
+                parsed = raw
+            elif isinstance(raw, str) and raw.strip():
+                try:
+                    parsed = datetime.fromisoformat(
+                        raw.strip().replace("Z", "+00:00")
+                    )
+                except ValueError:
+                    parsed = None
+            if parsed is not None and parsed.tzinfo is None:
+                # Treat a naive timestamp as UTC so the sort below
+                # never compares naive with aware datetimes.
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            approved_at[data["player_id"]] = parsed
+
+    far_future = datetime.max.replace(tzinfo=timezone.utc)
+    unnumbered.sort(
+        key=lambda p: (approved_at.get(p["id"]) or far_future, p["id"])
+    )
+    top = max((p["serial_number"] for p in numbered), default=None)
+    nxt = max(start, top + 1) if top is not None else start
+    for p in unnumbered:
+        db.collection("players").document(p["id"]).update(
+            {"serial_number": nxt}
+        )
+        nxt += 1
+    return {
+        "assigned": len(unnumbered),
+        "already_numbered": len(numbered),
+        "total_players": len(players),
+    }
+
+
+@api_router.post("/events/{event_id}/backfill-serial-numbers")
+async def backfill_serial_numbers(event_id: str, current_user: dict = Depends(require_event_organizer)):
+    """Assign stored serials to already-approved players (issue #91).
+
+    Only the event's organiser can run it. Players that already have a
+    serial keep it; unnumbered players get the next numbers in approval
+    order (registration approved_at, then id for players with no
+    registration). Idempotent: re-running assigns only players that are
+    still unnumbered, continuing after the highest serial assigned.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only backfill serial numbers for events you created",
+            )
+
+        if _USE_POSTGRES and _pg:
+            return _pg.backfill_serial_numbers(event_id)
+
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+
+        try:
+            return _backfill_serial_numbers_firestore(event_id)
+        except ValueError as ve:
+            raise HTTPException(status_code=404, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 @api_router.post("/players", response_model=Player)
 async def create_player(player_data: PlayerCreate, current_user: dict = Depends(require_event_organizer)):
@@ -3622,9 +3921,14 @@ async def create_player(player_data: PlayerCreate, current_user: dict = Depends(
         player_id = str(uuid.uuid4())
         player_doc = {
             'id': player_id,
+            'event_id': category_data['event_id'],
             'name': player_data.name,
             'category_id': player_data.category_id,
             'base_price': player_data.base_price,
+            # Stored serial (issue #91): next number for the event.
+            'serial_number': _next_serial_number_firestore(
+                category_data['event_id']
+            ),
             'current_price': None,
             'photo_url': player_data.photo_url,
             'age': player_data.age,
@@ -3726,7 +4030,13 @@ async def bulk_upload_players(
         # Process each row
         created_players = []
         errors = []
-        
+
+        # Stored serials (issue #91): Firestore rows take the next
+        # numbers in sheet order; Postgres assigns inside create_player.
+        next_serial = None
+        if db and not (_USE_POSTGRES and _pg):
+            next_serial = _next_serial_number_firestore(event_id)
+
         for index, row in df.iterrows():
             try:
                 # Get category_id and base_price
@@ -3791,7 +4101,12 @@ async def bulk_upload_players(
                     player_doc['stats'] = stats
                 else:
                     player_doc['stats'] = None
-                
+
+                # Stored serial (issue #91) for the Firestore path.
+                if next_serial is not None:
+                    player_doc['serial_number'] = next_serial
+                    next_serial += 1
+
                 # Save to active backend
                 if _USE_POSTGRES and _pg:
                     _pg.create_player(player_doc)
@@ -4494,85 +4809,45 @@ async def fix_current_players(event_id: str, current_user: dict = Depends(requir
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-def _player_serial_counts(event_id: str) -> dict[str, int]:
-    """Total + completed (sold/unsold) player counts for the display-board
-    serial number (issue #83). The player on the block is serial
-    completed + 1; a just-sold/unsold player is serial completed.
-    Returns zeros when the counts cannot be read; callers hide the badge.
-
-    Firestore player docs carry category_id, not event_id (the Player
-    model has no event_id field), so the event_id query below matches
-    nothing for them. Mirror pg_repo.get_player_counts: when the
-    event_id count is zero, count via the event's categories instead.
-    All fallback queries are single-field, so no composite index is
-    needed.
-    """
-    if _USE_POSTGRES and _pg:
-        try:
-            return _pg.get_player_counts(event_id)
-        except Exception as e:
-            logger.warning("player serial counts failed (postgres): %s", e)
-            return {"total": 0, "completed": 0}
-    if not db:
-        return {"total": 0, "completed": 0}
+def _enrich_last_result_serial(auction, player_lookup) -> None:
+    """Stash the stored serial (issue #91) on last_result, so the public
+    board's celebration frame — built from last_result, with no player
+    row — can show the just-sold/unsold player's serial."""
+    if not auction:
+        return
+    lr = auction.get("last_result")
+    if not isinstance(lr, dict) or not lr.get("player_id"):
+        return
+    if isinstance(lr.get("serial_number"), int):
+        return
     try:
-        players_ref = db.collection("players")
-        total = players_ref.where("event_id", "==", event_id).count().get()
-        completed = (
-            players_ref.where("event_id", "==", event_id)
-            .where("status", "in", ["sold", "unsold"])
-            .count()
-            .get()
-        )
-        counts = {
-            "total": int(total[0].value) if total else 0,
-            "completed": int(completed[0].value) if completed else 0,
+        player = player_lookup(lr["player_id"])
+    except Exception:
+        return
+    if player and isinstance(player.get("serial_number"), int):
+        auction["last_result"] = {
+            **lr,
+            "serial_number": player["serial_number"],
         }
-    except Exception as e:
-        logger.warning("player serial counts failed (firestore): %s", e)
-        counts = {"total": 0, "completed": 0}
-    if counts["total"] == 0:
-        # Players are linked to the event only via their category
-        # (get_auction_players resolves the same way). Count them by
-        # category_id, counting sold/unsold in Python — single-field
-        # queries need no composite index.
-        try:
-            cat_ids = [
-                c.id
-                for c in db.collection("categories")
-                .where("event_id", "==", event_id)
-                .stream()
-            ]
-            total = 0
-            completed = 0
-            for cid in cat_ids:
-                for doc in (
-                    db.collection("players")
-                    .where("category_id", "==", cid)
-                    .stream()
-                ):
-                    total += 1
-                    if (doc.to_dict() or {}).get("status") in ("sold", "unsold"):
-                        completed += 1
-            counts = {"total": total, "completed": completed}
-        except Exception as e2:
-            logger.warning(
-                "player serial counts category fallback failed (firestore): %s",
-                e2,
-            )
-    return counts
 
 
-def _serial_for_player(counts: dict[str, int], player: Optional[dict]) -> Optional[int]:
-    """Serial number for a player from counts, or None when unavailable."""
-    if not counts.get("total"):
+def _stored_serial_for_state(player_lookup, state: dict) -> Optional[int]:
+    """Stored serial (issue #91) for the player on the block — or for
+    the just-sold/unsold player in the celebration frame, when the block
+    has already been cleared. None when the player has no serial yet."""
+    player_id = state.get("current_player_id")
+    if not player_id:
+        player_id = (state.get("last_result") or {}).get("player_id")
+    if not player_id:
+        return None
+    try:
+        player = player_lookup(player_id)
+    except Exception:
         return None
     if not player:
         return None
-    status = (player.get("status") or "").lower()
-    if status in ("sold", "unsold"):
-        return counts["completed"]
-    return counts["completed"] + 1
+    serial = player.get("serial_number")
+    return int(serial) if isinstance(serial, int) else None
 
 
 @api_router.get("/auction/state/{event_id}", response_model=AuctionState)
@@ -4591,24 +4866,18 @@ async def get_auction_state(event_id: str):
             # Ensure id field
             if 'id' not in state:
                 state['id'] = f"auction_{event_id}"
-            counts = _player_serial_counts(event_id)
-            state["total_players"] = counts["total"] or None
-            player = None
-            if state.get("current_player_id"):
-                player = _pg.get_player(state["current_player_id"])
-            serial = _serial_for_player(counts, player)
-            if serial is None and (state.get("last_result") or {}).get("player_id"):
-                # Celebration frame: the just-sold/unsold player is the
-                # completed count itself.
-                serial = counts["completed"] if counts.get("total") else None
-            state["player_number"] = serial
+            # Stored serial (issue #91): the player on the block shows
+            # their assigned serial_number, not a computed N of M.
+            state["player_number"] = _stored_serial_for_state(
+                _pg.get_player, state
+            )
             return AuctionState(**state)
         if not db:
             raise HTTPException(status_code=503, detail="Database not available")
-        
+
         auction_state_id = f"auction_{event_id}"
         state_doc = db.collection('auction_state').document(auction_state_id).get()
-        
+
         if not state_doc.exists:
             # Return default state
             return AuctionState(
@@ -4616,7 +4885,7 @@ async def get_auction_state(event_id: str):
                 event_id=event_id,
                 status=AuctionStatus.NOT_STARTED
             )
-        
+
         state = state_doc.to_dict()
         # Docs written before id/event_id were stored (or by a path that
         # omits them) fail AuctionState validation with a 400, so the
@@ -4626,17 +4895,14 @@ async def get_auction_state(event_id: str):
             state['id'] = auction_state_id
         if 'event_id' not in state:
             state['event_id'] = event_id
-        counts = _player_serial_counts(event_id)
-        state["total_players"] = counts["total"] or None
-        player = None
-        if state.get("current_player_id"):
-            pdoc = db.collection('players').document(state["current_player_id"]).get()
-            if pdoc.exists:
-                player = {**pdoc.to_dict(), 'id': pdoc.id}
-        serial = _serial_for_player(counts, player)
-        if serial is None and (state.get("last_result") or {}).get("player_id"):
-            serial = counts["completed"] if counts.get("total") else None
-        state["player_number"] = serial
+
+        def _firestore_player(player_id: str) -> Optional[dict]:
+            pdoc = db.collection('players').document(player_id).get()
+            return {**pdoc.to_dict(), 'id': pdoc.id} if pdoc.exists else None
+
+        state["player_number"] = _stored_serial_for_state(
+            _firestore_player, state
+        )
         return AuctionState(**state)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -5011,11 +5277,102 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
 # ============= BIDDING ROUTES =============
 
 class OrganizerBidCreate(BaseModel):
-    """Organizer records a bid call for a team during live control."""
+    """Organizer records a bid call for a team during live control.
+
+    ``amount`` is optional: when omitted the server computes the next bid
+    from the event's increment rules (issue #94) — base price for the
+    opening call, then current bid + the tier increment. An explicit
+    amount is the operator's manual override.
+    """
     player_id: str
     event_id: str
     team_id: str
+    amount: Optional[int] = None
+
+
+class OperatorBidUndo(BaseModel):
+    """Revert the latest bid for a lot (issue #94)."""
+    player_id: str
+    event_id: str
+
+
+class OperatorBidEdit(BaseModel):
+    """Correct the amount of the latest bid for a lot (issue #94)."""
+    player_id: str
+    event_id: str
     amount: int
+
+
+def _operator_bid_context(event_id: str, player_id: str) -> dict:
+    """Load what the increment engine needs: event tiers, player base
+    price and the lot's current bid. Works on both backends."""
+    if _USE_POSTGRES and _pg:
+        event_data = _pg.get_event(event_id)
+        if not event_data:
+            raise HTTPException(status_code=404, detail="Event not found")
+        player_data = _pg.get_player(player_id)
+        if not player_data:
+            raise HTTPException(status_code=404, detail="Player not found")
+        state = _pg.get_auction_state(event_id) or {}
+        tiers = normalize_tiers((event_data.get('rules') or {}).get('bid_increment_tiers'))
+        return {
+            'tiers': tiers,
+            'base_price': player_data.get('base_price') or 0,
+            'current_bid': state.get('current_bid'),
+            'current_team_id': state.get('current_team_id'),
+            'current_team_name': state.get('current_team_name'),
+        }
+    if not db:
+        raise HTTPException(status_code=503, detail="Database not available")
+    event_doc = db.collection('events').document(event_id).get()
+    if not event_doc.exists:
+        raise HTTPException(status_code=404, detail="Event not found")
+    player_doc = db.collection('players').document(player_id).get()
+    if not player_doc.exists:
+        raise HTTPException(status_code=404, detail="Player not found")
+    state_doc = db.collection('auction_state').document(f"auction_{event_id}").get()
+    state = state_doc.to_dict() if state_doc.exists else {}
+    tiers = normalize_tiers((event_doc.to_dict().get('rules') or {}).get('bid_increment_tiers'))
+    return {
+        'tiers': tiers,
+        'base_price': player_doc.to_dict().get('base_price') or 0,
+        'current_bid': state.get('current_bid'),
+        'current_team_id': state.get('current_team_id'),
+        'current_team_name': state.get('current_team_name'),
+    }
+
+
+@api_router.get("/auction/{event_id}/next-bid")
+async def get_next_bid(
+    event_id: str,
+    player_id: str,
+    current_user: dict = Depends(require_event_organizer),
+):
+    """Next operator bid for a lot under the event's increment rules
+    (issue #94): the base price when no bid yet, else current bid +
+    the tier increment. The organizer panel shows this amount on the
+    team grid before the operator taps a logo."""
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view bids for events you created",
+            )
+        ctx = _operator_bid_context(event_id, player_id)
+        return {
+            'event_id': event_id,
+            'player_id': player_id,
+            'current_bid': ctx['current_bid'],
+            'current_team_id': ctx['current_team_id'],
+            'current_team_name': ctx['current_team_name'],
+            'base_price': ctx['base_price'],
+            'next_amount': next_bid_amount(ctx['current_bid'], ctx['base_price'], ctx['tiers']),
+            'tiers': ctx['tiers'],
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @api_router.post("/bids/organizer-place", response_model=Bid)
@@ -5029,6 +5386,13 @@ async def organizer_place_bid(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You can only record bids for events you created",
+            )
+        # No explicit amount: bid the rule amount (issue #94). The panel
+        # sends no amount when the operator taps a team logo.
+        if bid_data.amount is None:
+            ctx = _operator_bid_context(bid_data.event_id, bid_data.player_id)
+            bid_data.amount = next_bid_amount(
+                ctx['current_bid'], ctx['base_price'], ctx['tiers']
             )
         if _USE_POSTGRES and _pg:
             team_data = _pg.get_team(bid_data.team_id)
@@ -5094,6 +5458,152 @@ async def organizer_place_bid(
             'bid_history': history[-50:],
         })
         return Bid(**bid_doc)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/bids/undo-last")
+async def undo_last_operator_bid(
+    undo_data: OperatorBidUndo,
+    current_user: dict = Depends(require_event_organizer),
+):
+    """Revert the latest bid for a lot (issue #94 undo).
+
+    Removes the last bid call and restores the auction state — the same
+    state the organizer and public boards read — to the previous bid,
+    or clears the current bid/team when no bids remain.
+    """
+    try:
+        if not await check_event_ownership(undo_data.event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only undo bids for events you created",
+            )
+        if _USE_POSTGRES and _pg:
+            try:
+                return _pg.undo_last_bid_atomic(undo_data.event_id, undo_data.player_id)
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+        state_id = f"auction_{undo_data.event_id}"
+        state_ref = db.collection('auction_state').document(state_id)
+        state_doc = state_ref.get()
+        if not state_doc.exists:
+            raise HTTPException(status_code=400, detail="Auction not started")
+        state = state_doc.to_dict()
+        history = list(state.get('bid_history') or [])
+        player_bids = [b for b in history if b.get('player_id') == undo_data.player_id]
+        if not player_bids:
+            raise HTTPException(status_code=400, detail="No bids to undo for this player")
+        undone = player_bids[-1]
+        undone_idx = max(
+            i for i, b in enumerate(history)
+            if b.get('player_id') == undo_data.player_id
+        )
+        del history[undone_idx]
+        db.collection('bids').document(undone['id']).delete()
+        remaining = [b for b in history if b.get('player_id') == undo_data.player_id]
+        previous = remaining[-1] if remaining else None
+        state_ref.update({
+            'current_bid': previous['amount'] if previous else None,
+            'current_team_id': previous['team_id'] if previous else None,
+            'current_team_name': previous.get('team_name') if previous else None,
+            'timer_started_at': previous.get('timestamp') if previous else None,
+            'bid_history': history[-50:],
+        })
+        return {
+            'undone_bid': undone,
+            'current_bid': previous['amount'] if previous else None,
+            'current_team_id': previous['team_id'] if previous else None,
+            'current_team_name': previous.get('team_name') if previous else None,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/bids/{bid_id}/edit", response_model=Bid)
+async def edit_operator_bid(
+    bid_id: str,
+    edit_data: OperatorBidEdit,
+    current_user: dict = Depends(require_event_organizer),
+):
+    """Correct the amount of the latest bid for a lot (issue #94 manual
+    edit — e.g. the operator tapped the wrong amount). Only the latest
+    bid for the player may be edited; the new amount must stay above
+    the previous bid (or at/above base price when it is the only bid)
+    and within the bidding team's remaining budget. Updates the same
+    auction state the boards display."""
+    try:
+        if not await check_event_ownership(edit_data.event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only edit bids for events you created",
+            )
+        if edit_data.amount is None or int(edit_data.amount) <= 0:
+            raise HTTPException(status_code=400, detail="Bid amount must be a positive integer")
+        if _USE_POSTGRES and _pg:
+            try:
+                bid = _pg.edit_last_bid_atomic(
+                    edit_data.event_id, edit_data.player_id, bid_id, int(edit_data.amount)
+                )
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+            return Bid(**bid)
+        if not db:
+            raise HTTPException(status_code=503, detail="Database not available")
+        state_id = f"auction_{edit_data.event_id}"
+        state_ref = db.collection('auction_state').document(state_id)
+        state_doc = state_ref.get()
+        if not state_doc.exists:
+            raise HTTPException(status_code=400, detail="Auction not started")
+        state = state_doc.to_dict()
+        history = list(state.get('bid_history') or [])
+        player_bids = [b for b in history if b.get('player_id') == edit_data.player_id]
+        if not player_bids:
+            raise HTTPException(status_code=400, detail="No bids to edit for this player")
+        latest = player_bids[-1]
+        if latest.get('id') != bid_id:
+            raise HTTPException(
+                status_code=400, detail="Only the latest bid for this player can be edited"
+            )
+        previous = player_bids[-2] if len(player_bids) > 1 else None
+        if previous:
+            if int(edit_data.amount) <= previous['amount']:
+                raise HTTPException(
+                    status_code=400, detail="Edited bid must be higher than the previous bid"
+                )
+        else:
+            player_doc = db.collection('players').document(edit_data.player_id).get()
+            base_price = player_doc.to_dict().get('base_price') or 0 if player_doc.exists else 0
+            if int(edit_data.amount) < base_price:
+                raise HTTPException(
+                    status_code=400, detail="Edited bid must be at least the player's base price"
+                )
+        team_doc = db.collection('teams').document(latest['team_id']).get()
+        if not team_doc.exists:
+            raise HTTPException(status_code=404, detail="Team not found")
+        remaining = team_doc.to_dict().get('remaining', 0)
+        if remaining < int(edit_data.amount):
+            raise HTTPException(status_code=400, detail="Insufficient team budget")
+        updated = dict(latest, amount=int(edit_data.amount))
+        latest_idx = max(
+            i for i, b in enumerate(history)
+            if b.get('player_id') == edit_data.player_id
+        )
+        history[latest_idx] = updated
+        db.collection('bids').document(bid_id).update({'amount': int(edit_data.amount)})
+        state_ref.update({
+            'current_bid': int(edit_data.amount),
+            'current_team_id': latest['team_id'],
+            'current_team_name': latest.get('team_name'),
+            'bid_history': history[-50:],
+        })
+        return Bid(**updated)
     except HTTPException:
         raise
     except Exception as e:

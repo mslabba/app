@@ -1,12 +1,36 @@
+/**
+ * Public live board (/live/:publicToken) — the full-screen board layout
+ * from the board mockups, NOT the 16:9 PlayerCard template (that
+ * template is only used by Event Settings preview + the PDF export,
+ * and is untouched here).
+ *
+ * The BroadcastShell header carries the mockup arrangement (event left,
+ * PowerAuction right). Below it, one of two views, driven by the
+ * auction state's `display_mode` ("player" | "teams", default
+ * "player"), which arrives on the public player payload:
+ *   - player: BoardPlayerView — square photo, middle (role pill +
+ *     category badge, name, speciality, stats), right blue bid panel.
+ *   - teams: TeamOverview — purse left / slots left per team + the
+ *     latest-sale ticker (from the public teams payload).
+ * The sold/unsold overlay is a transient moment that takes precedence
+ * over either view; the random-pick spinner still covers the page.
+ * The old status pill, countdown timer and latest-bids list are gone —
+ * none of them is in the mockups.
+ */
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import BroadcastShell from '@/components/broadcast/BroadcastShell';
 import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import PlayerSpinner from '@/components/PlayerSpinner';
-import { formatInr, usePublicLiveBoard } from '@/lib/publicLiveApi';
-import { formatTimer, useAuctionCountdown } from '@/lib/auctionTimer';
+import BoardPlayerView from '@/components/broadcast/BoardPlayerView';
+import TeamOverview from '@/components/broadcast/TeamOverview';
+import { fetchLiveTeams, usePublicLiveBoard } from '@/lib/publicLiveApi';
+import { getBoardTheme } from '@/lib/boardThemes';
 import { convertGoogleDriveUrl } from '@/utils/imageUtils';
-import { cn } from '@/lib/utils';
+import { formatSerialNumber } from '@/utils/serialNumber';
+
+// Teams table refresh while the teams view is on the wall.
+const TEAMS_REFRESH_MS = 5000;
 
 const stateLabel = {
   waiting: 'Preparing',
@@ -28,47 +52,40 @@ export default function LivePlayerBoard() {
     'player',
     1500
   );
-  const [bidPulse, setBidPulse] = useState(false);
-  const [prevBid, setPrevBid] = useState(null);
+  const [teamsData, setTeamsData] = useState(null);
 
   const auction = data?.auction || {};
   const player = data?.player;
   const display = data?.display_state || 'no_player';
   const bid = auction.current_bid ?? player?.base_price;
+  const displayMode = auction.display_mode || 'player';
 
+  // Display-board template (issue #95) — stored on the event, carried by
+  // the public payload; Midnight is the shipped look.
+  const theme = getBoardTheme(data?.event?.board_theme);
+
+  // Teams view: the teams payload (table + latest sale) is separate
+  // from the player payload, so fetch it while the teams view is on.
+  // The player poll keeps running — it carries display_mode.
   useEffect(() => {
-    if (bid == null) return;
-    if (prevBid != null && bid !== prevBid) {
-      setBidPulse(true);
-      const t = setTimeout(() => setBidPulse(false), 600);
-      return () => clearTimeout(t);
-    }
-    setPrevBid(bid);
-  }, [bid, prevBid]);
+    if (displayMode !== 'teams' || !publicToken) return undefined;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const next = await fetchLiveTeams(publicToken);
+        if (!cancelled) setTeamsData(next);
+      } catch (err) {
+        // Keep the last good teams payload; the player poll still runs.
+      }
+    };
+    load();
+    const id = setInterval(load, TEAMS_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [displayMode, publicToken]);
 
-  useEffect(() => {
-    if (bid != null) setPrevBid(bid);
-  }, [bid]);
-
-  const secondsLeft = useAuctionCountdown(
-    auction.timer_started_at,
-    auction.timer_duration,
-    data?.server_time
-  );
-
-  const showTimer =
-    player &&
-    display !== 'sold' &&
-    display !== 'unsold' &&
-    display !== 'waiting' &&
-    display !== 'no_player' &&
-    auction.timer_started_at &&
-    secondsLeft != null;
-
-  const photoSrc = convertGoogleDriveUrl(player?.photo_url);
-  const status = (auction.status || '').toLowerCase();
-  const stats = player?.stats || {};
-  const statEntries = Object.entries(stats).filter(([, v]) => v != null).slice(0, 4);
   const showSoldFrame = display === 'sold' || display === 'unsold';
   const spin = auction.spin;
   // Latch spin session so polling re-renders don't remount/restart the wheel
@@ -107,9 +124,29 @@ export default function LivePlayerBoard() {
     return undefined;
   }, [spin]);
   const showSpin = Boolean(latchedSpin?.winner_id);
-  const latestBids = Array.isArray(auction.bid_history)
-    ? [...auction.bid_history].slice(-2).reverse()
-    : [];
+
+  const hasBids = (auction.bid_history?.length || 0) > 0;
+  const leadingTeam = auction.current_team_name
+    ? {
+        name: auction.current_team_name,
+        logoUrl: auction.current_team_logo_url
+          ? convertGoogleDriveUrl(auction.current_team_logo_url)
+          : null,
+      }
+    : null;
+  // Team logos may be Google Drive links — convert once for the table.
+  const displayTeams = (teamsData?.teams || []).map((t) =>
+    t?.logo_url ? { ...t, logo_url: convertGoogleDriveUrl(t.logo_url) } : t
+  );
+  // The teams payload's latest_sale is snake_case; TeamOverview takes
+  // camelCase.
+  const latestSale = teamsData?.latest_sale
+    ? {
+        playerName: teamsData.latest_sale.player_name,
+        teamName: teamsData.latest_sale.team_name,
+        price: teamsData.latest_sale.price,
+      }
+    : null;
 
   if (loading && !data) {
     return (
@@ -136,6 +173,7 @@ export default function LivePlayerBoard() {
     <BroadcastShell
       event={data?.event}
       sponsors={data?.sponsors}
+      theme={theme}
       footerLeft={error ? `Warning: ${error}` : stateLabel[display] || display}
       footerRight={
         lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : undefined
@@ -157,201 +195,46 @@ export default function LivePlayerBoard() {
             playerName={player.name}
             teamName={player.sold_to_team_name || auction.current_team_name}
             price={player.sold_price ?? bid}
-            photoUrl={photoSrc}
-            playerNumber={player.player_number}
-            totalPlayers={player.total_players}
+            photoUrl={player?.photo_url}
+            playerNumber={player.serial_number}
+            teamLogoUrl={
+              player?.sold_to_team_logo_url
+                ? convertGoogleDriveUrl(player.sold_to_team_logo_url)
+                : undefined
+            }
           />
         )}
 
-        <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
-          <span className="flex flex-wrap items-center gap-2">
-            <span
-              className={cn(
-                'rounded-full px-3 py-1 text-[10px] font-bold uppercase tracking-widest sm:text-xs',
-              display === 'sold' && 'bg-emerald-500 text-white',
-              display === 'unsold' && 'bg-slate-500 text-white',
-              display === 'bidding' && 'bg-red-600 text-white',
-              display === 'paused' && 'bg-amber-500 text-black',
-              display === 'completed' && 'bg-sky-600 text-white',
-              !['sold', 'unsold', 'bidding', 'paused', 'completed'].includes(display) &&
-                'bg-white/10 text-white/80 ring-1 ring-white/15'
-              )}
-            >
-              {stateLabel[display] || status || 'Live'}
-            </span>
-            {player?.player_number != null && player?.total_players != null && (
-              <span
-                className="block-fade-up rounded-full bg-white/10 px-3 py-1 text-[10px] font-bold tracking-wide text-white ring-1 ring-white/20 sm:text-xs"
-                style={{ animationDelay: '0.06s' }}
-              >
-                Player {player.player_number} of {player.total_players}
-              </span>
-            )}
-          </span>
-          {showTimer && (
-            <span
-              className={cn(
-                'rounded-xl px-4 py-1.5 font-mono text-2xl font-bold tabular-nums ring-1 sm:text-3xl',
-                secondsLeft <= 10
-                  ? 'bg-red-600/50 text-white ring-red-400/60'
-                  : 'bg-white/10 text-white ring-white/20'
-              )}
-            >
-              {formatTimer(secondsLeft)}
-            </span>
-          )}
-        </div>
-
-        {(display === 'waiting' ||
-          display === 'no_player' ||
-          display === 'completed' ||
-          display === 'paused') &&
-          !player && (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-center">
-              <p className="text-2xl font-bold text-white/80 sm:text-4xl">
-                {display === 'completed'
-                  ? 'Auction complete'
-                  : display === 'paused'
-                    ? 'Auction paused'
-                    : 'Waiting for next player'}
-              </p>
-              <p className="text-sm text-white/45">Stand by</p>
-            </div>
-          )}
-
-        {player && !showSoldFrame && (
-          <div
-            key={player.id || player.name}
-            className="block-enter grid min-h-0 flex-1 grid-cols-1 items-center gap-3 overflow-hidden lg:grid-cols-12 lg:gap-6"
-          >
-            {/* Photo — constrained height so viewport fits */}
-            <div className="flex min-h-0 items-center justify-center lg:col-span-5">
-              <div className="relative mx-auto aspect-square h-full max-h-[min(42vh,380px)] w-full max-w-[min(42vh,380px)]">
-                {/* Soft entry ring */}
-                <div
-                  className="block-ring-pulse pointer-events-none absolute -inset-1 rounded-[1.25rem] ring-2 ring-red-400/50"
-                  aria-hidden
-                />
-                <div className="block-photo-enter relative h-full w-full overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/15">
-                  {photoSrc ? (
-                    <img
-                      src={photoSrc}
-                      alt=""
-                      className="h-full w-full object-cover"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-6xl font-black text-white/20">
-                      {(player.name || '?').charAt(0)}
-                    </div>
-                  )}
-                  {player.category_name && (
-                    <span
-                      className="absolute bottom-2 left-2 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow sm:text-xs"
-                      style={{ backgroundColor: player.category_color || '#e11d2e' }}
-                    >
-                      {player.category_name}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex min-h-0 flex-col justify-center gap-2 overflow-hidden lg:col-span-7">
-              <h1
-                className="block-fade-up truncate text-3xl font-black tracking-tight sm:text-4xl md:text-5xl lg:text-6xl"
-                style={{ animationDelay: '0.12s' }}
-              >
-                {player.name}
-              </h1>
-              <p
-                className="block-fade-up truncate text-sm text-white/55 sm:text-base"
-                style={{ animationDelay: '0.2s' }}
-              >
-                {[
-                  player.position,
-                  player.specialty,
-                  player.age != null ? `Age ${player.age}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || 'Player'}
-              </p>
-
-              <div
-                className={cn(
-                  'block-fade-up rounded-2xl border border-white/10 bg-black/30 px-4 py-3 transition sm:px-6 sm:py-4',
-                  bidPulse && 'border-amber-400/50 ring-2 ring-amber-400/40'
-                )}
-                style={{ animationDelay: '0.28s' }}
-              >
-                <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/45">
-                  Current bid
-                </p>
-                <p
-                  className={cn(
-                    'font-black tabular-nums text-amber-300',
-                    'text-4xl sm:text-5xl md:text-6xl lg:text-7xl',
-                    bidPulse && 'text-amber-200'
-                  )}
-                >
-                  {formatInr(bid)}
-                </p>
-                <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm sm:text-base">
-                  {auction.current_team_name && (
-                    <span className="text-white/80">
-                      Leading:{' '}
-                      <span className="font-bold text-white">{auction.current_team_name}</span>
-                    </span>
-                  )}
-                  {player.base_price != null && (
-                    <span className="text-white/40">Base {formatInr(player.base_price)}</span>
-                  )}
-                </div>
-              </div>
-
-              <div
-                className="block-fade-up grid min-h-0 grid-cols-1 gap-2 sm:grid-cols-2"
-                style={{ animationDelay: '0.38s' }}
-              >
-                {latestBids.length > 0 && (
-                  <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
-                    <p className="mb-1 text-[9px] font-semibold uppercase tracking-widest text-white/40">
-                      Latest bids
-                    </p>
-                    <ul className="space-y-0.5">
-                      {latestBids.map((b, i) => (
-                        <li
-                          key={`${b.timestamp || i}-${b.amount}-${b.team_name}`}
-                          className="flex justify-between gap-2 text-sm"
-                        >
-                          <span className="truncate text-white/75">{b.team_name || 'Team'}</span>
-                          <span className="shrink-0 font-bold tabular-nums text-amber-200">
-                            {formatInr(b.amount)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {statEntries.length > 0 && (
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-2">
-                    {statEntries.map(([k, v]) => (
-                      <div
-                        key={k}
-                        className="rounded-lg border border-white/10 bg-white/5 px-2 py-1.5 text-center"
-                      >
-                        <p className="text-base font-bold tabular-nums sm:text-lg">{v}</p>
-                        <p className="text-[9px] uppercase tracking-wide text-white/40">{k}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+        {displayMode === 'teams' && !showSoldFrame ? (
+          <TeamOverview teams={displayTeams} latestSale={latestSale} />
+        ) : (display === 'waiting' ||
+            display === 'no_player' ||
+            display === 'completed' ||
+            display === 'paused') &&
+          !player &&
+          !showSoldFrame ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-center">
+            <p className="text-2xl font-bold text-white/80 sm:text-4xl">
+              {display === 'completed'
+                ? 'Auction complete'
+                : display === 'paused'
+                  ? 'Auction paused'
+                  : 'Waiting for next player'}
+            </p>
+            <p className="text-sm text-white/45">Stand by</p>
           </div>
-        )}
+        ) : player && !showSoldFrame ? (
+          <BoardPlayerView
+            key={player.id || player.name}
+            player={player}
+            serial={formatSerialNumber(player.serial_number)}
+            categoryName={player.category_name}
+            currentBid={bid}
+            basePrice={player.base_price}
+            hasBids={hasBids}
+            leadingTeam={leadingTeam}
+          />
+        ) : null}
       </div>
     </BroadcastShell>
   );

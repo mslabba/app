@@ -38,10 +38,24 @@ import {
   ExternalLink,
   TicketPercent,
   Upload,
+  Hash,
+  CreditCard,
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
+import {
+  DEFAULT_BID_INCREMENT_TIERS,
+  normalizeTiers,
+  validateTiers,
+} from '@/lib/bidIncrements';
 import ImageUpload from '@/components/ImageUpload';
+import PlayerCard from '@/components/PlayerCard';
+import {
+  PLAYER_CARD_CONFIG_FIELDS,
+  SAMPLE_CARD_CURRENT_BID,
+  SAMPLE_CARD_PLAYER,
+  normalizePlayerCardConfig,
+} from '@/lib/playerCardConfig';
 import {
   FIELD_TYPES,
   CONDITION_OPS_DATE,
@@ -182,6 +196,9 @@ const emptyForm = () => ({
     min_bid_increment: 50000,
     timer_duration: 60,
     rtm_cards_per_team: 2,
+    // Operator-bidding increment ladder (issue #94): +5k until 50k,
+    // +10k until 100k, +20k after. Last tier is open-ended (up_to null).
+    bid_increment_tiers: DEFAULT_BID_INCREMENT_TIERS.map((t) => ({ ...t })),
   },
   payment_settings: {
     collect_payment: false,
@@ -189,6 +206,12 @@ const emptyForm = () => ({
   },
   has_registration_limit: false,
   registration_limit: null,
+  // Stored player serials (issue #91): first number assigned on approval.
+  serial_starting_number: 1,
+  // Player-card template (issue #92): which template fields show on
+  // the LED-wall card and in the PDF export. Always normalized so the
+  // preview and the save send the full toggle set.
+  player_card_config: normalizePlayerCardConfig(null),
   registration_form_config: defaultRegistrationFormConfig(),
 });
 
@@ -258,6 +281,7 @@ const EventSettings = () => {
             min_bid_increment: data.rules?.min_bid_increment ?? 50000,
             timer_duration: data.rules?.timer_duration ?? 60,
             rtm_cards_per_team: data.rules?.rtm_cards_per_team ?? 2,
+            bid_increment_tiers: normalizeTiers(data.rules?.bid_increment_tiers),
           },
           payment_settings: {
             collect_payment: !!data.payment_settings?.collect_payment,
@@ -265,6 +289,8 @@ const EventSettings = () => {
           },
           has_registration_limit: !!data.has_registration_limit,
           registration_limit: data.registration_limit ?? null,
+          serial_starting_number: data.serial_starting_number ?? 1,
+          player_card_config: normalizePlayerCardConfig(data.player_card_config),
           registration_form_config: resolveRegistrationFormConfig(data),
         });
       } catch (err) {
@@ -533,6 +559,15 @@ const EventSettings = () => {
       toast.error('Enter a valid maximum number of registrations');
       return;
     }
+    // Stored player serials (issue #91): first number assigned on approval.
+    if (
+      formData.serial_starting_number != null &&
+      (Number.isNaN(parseInt(formData.serial_starting_number, 10)) ||
+        parseInt(formData.serial_starting_number, 10) < 1)
+    ) {
+      toast.error('Enter a valid starting serial number (1 or higher)');
+      return;
+    }
     if (
       formData.payment_settings.collect_payment &&
       (!formData.payment_settings.registration_fee ||
@@ -585,6 +620,26 @@ const EventSettings = () => {
       })),
     };
 
+    // Operator-bidding increment ladder (issue #94): parse the editor
+    // rows; the last tier is always open-ended (up_to null).
+    const bidIncrementTiers = (formData.rules.bid_increment_tiers || []).map(
+      (t, i, arr) => ({
+        up_to:
+          i === arr.length - 1
+            ? null
+            : t.up_to === '' || t.up_to === null || t.up_to === undefined
+              ? null
+              : parseInt(t.up_to, 10),
+        increment: parseInt(t.increment, 10),
+      })
+    );
+    try {
+      validateTiers(bidIncrementTiers);
+    } catch (err) {
+      toast.error(`Bid increment tiers: ${err.message}`);
+      return;
+    }
+
     setSaving(true);
     try {
       await axios.put(
@@ -601,6 +656,7 @@ const EventSettings = () => {
             min_bid_increment: parseInt(formData.rules.min_bid_increment, 10) || 50000,
             timer_duration: parseInt(formData.rules.timer_duration, 10) || 60,
             rtm_cards_per_team: parseInt(formData.rules.rtm_cards_per_team, 10) || 2,
+            bid_increment_tiers: bidIncrementTiers,
           },
           payment_settings: {
             collect_payment: !!formData.payment_settings.collect_payment,
@@ -612,6 +668,9 @@ const EventSettings = () => {
           registration_limit: formData.has_registration_limit
             ? parseInt(formData.registration_limit, 10)
             : null,
+          serial_starting_number:
+            parseInt(formData.serial_starting_number, 10) || 1,
+          player_card_config: normalizePlayerCardConfig(formData.player_card_config),
           registration_form_config: formConfig,
         },
         { headers: { Authorization: `Bearer ${token}` } }
@@ -1646,6 +1705,124 @@ const EventSettings = () => {
                   />
                 </div>
               </div>
+
+              {/* Operator-bidding increment ladder (issue #94) */}
+              <div className="mt-6 space-y-3 border-t border-white/10 pt-4">
+                <div>
+                  <Label className="text-white/80">Bid increment tiers</Label>
+                  <p className="mt-1 text-xs text-white/45">
+                    How the next bid grows as the price rises. The first bid of a
+                    lot is the player&apos;s base price; after that the operator
+                    taps a team logo and the bid rises by the tier&apos;s increment.
+                    The last tier has no upper limit.
+                  </p>
+                </div>
+                {(formData.rules.bid_increment_tiers || []).map((tier, i, arr) => {
+                  const isLast = i === arr.length - 1;
+                  const updateTier = (patch) => {
+                    const next = arr.map((t, j) => (j === i ? { ...t, ...patch } : t));
+                    setFormData({
+                      ...formData,
+                      rules: { ...formData.rules, bid_increment_tiers: next },
+                    });
+                  };
+                  return (
+                    <div key={i} className="flex flex-wrap items-end gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-xs text-white/60">Bid below ₹</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          placeholder={isLast ? 'No limit' : 'e.g. 50000'}
+                          disabled={isLast}
+                          value={isLast ? '' : tier.up_to ?? ''}
+                          onChange={(e) => updateTier({ up_to: e.target.value })}
+                          className="w-36 border-white/20 bg-white/5 text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs text-white/60">Increment ₹</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={tier.increment ?? ''}
+                          onChange={(e) => updateTier({ increment: e.target.value })}
+                          className="w-36 border-white/20 bg-white/5 text-white"
+                        />
+                      </div>
+                      <span className="pb-2 text-xs text-white/45">
+                        {isLast
+                          ? 'above — always applies'
+                          : `then ₹${Number(tier.increment || 0).toLocaleString()} more per bid`}
+                      </span>
+                      {!isLast && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="mb-1 text-white/50 hover:bg-white/10 hover:text-white"
+                          onClick={() => {
+                            const next = arr.filter((_, j) => j !== i);
+                            setFormData({
+                              ...formData,
+                              rules: { ...formData.rules, bid_increment_tiers: next },
+                            });
+                          }}
+                          title="Remove this tier"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    onClick={() => {
+                      const tiers = formData.rules.bid_increment_tiers || [];
+                      // Insert before the open-ended last tier.
+                      const last = tiers[tiers.length - 1] || { up_to: null, increment: 20000 };
+                      const prevUpTo = tiers.length > 1 ? tiers[tiers.length - 2]?.up_to : null;
+                      const next = [
+                        ...tiers.slice(0, -1),
+                        {
+                          up_to: prevUpTo ? prevUpTo + 50000 : 50000,
+                          increment: 5000,
+                        },
+                        last,
+                      ];
+                      setFormData({
+                        ...formData,
+                        rules: { ...formData.rules, bid_increment_tiers: next },
+                      });
+                    }}
+                  >
+                    <Plus className="mr-1.5 h-4 w-4" />
+                    Add tier
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                    onClick={() =>
+                      setFormData({
+                        ...formData,
+                        rules: {
+                          ...formData.rules,
+                          bid_increment_tiers: DEFAULT_BID_INCREMENT_TIERS.map((t) => ({ ...t })),
+                        },
+                      })
+                    }
+                  >
+                    Reset to default (+5k / +10k / +20k)
+                  </Button>
+                </div>
+              </div>
             </CardContent>
           </Card>
 
@@ -1702,6 +1879,118 @@ const EventSettings = () => {
                   />
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          {/* Player serial numbers */}
+          <Card className="glass border-white/15" data-testid="serial-number-settings">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-white">
+                <Hash className="h-5 w-5 text-red-300" />
+                Player serial numbers
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="serial-starting-number" className="text-white/80">
+                  Starting serial number
+                </Label>
+                <Input
+                  id="serial-starting-number"
+                  type="number"
+                  min={1}
+                  placeholder="1"
+                  value={formData.serial_starting_number ?? ''}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      serial_starting_number: e.target.value
+                        ? parseInt(e.target.value, 10)
+                        : 1,
+                    })
+                  }
+                  className="border-white/20 bg-white/5 text-white"
+                />
+                <p className="text-xs text-white/50">
+                  The first number given when a player is approved (default 1).
+                  Players are numbered in approval order — 001, 002, 003…
+                  Changing this only affects players approved afterwards.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Player card (issue #92) */}
+          <Card className="glass border-white/15" data-testid="player-card-settings">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-white">
+                <CreditCard className="h-5 w-5 text-red-300" />
+                Player card
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-xs text-white/50">
+                Choose which fields show on the player card. The same
+                card — and the same settings — appear on the LED wall /
+                display board and in the player-card PDF export.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {PLAYER_CARD_CONFIG_FIELDS.map((field) => (
+                  <div
+                    key={field.key}
+                    className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-white/5 px-4 py-2.5"
+                  >
+                    <div>
+                      <Label htmlFor={`player-card-${field.key}`} className="text-white/90">
+                        {field.label}
+                      </Label>
+                      <p className="text-[11px] text-white/40">{field.group}</p>
+                    </div>
+                    <Switch
+                      id={`player-card-${field.key}`}
+                      checked={!!formData.player_card_config?.[field.key]}
+                      onCheckedChange={(checked) =>
+                        setFormData({
+                          ...formData,
+                          player_card_config: normalizePlayerCardConfig({
+                            ...formData.player_card_config,
+                            [field.key]: checked,
+                          }),
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-white/50">
+                  Preview — sample player from the card template.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                  onClick={() =>
+                    setFormData({
+                      ...formData,
+                      player_card_config: normalizePlayerCardConfig(null),
+                    })
+                  }
+                >
+                  Show all fields
+                </Button>
+              </div>
+              <div className="mx-auto max-w-xl">
+                <PlayerCard
+                  player={SAMPLE_CARD_PLAYER}
+                  leagueName={formData.name || 'FASHION PREMIER LEAGUE'}
+                  categoryName={SAMPLE_CARD_PLAYER.category_name}
+                  currentBid={SAMPLE_CARD_CURRENT_BID}
+                  config={formData.player_card_config}
+                  photoSrc={null}
+                />
+              </div>
             </CardContent>
           </Card>
 

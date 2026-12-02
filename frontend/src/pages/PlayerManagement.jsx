@@ -17,7 +17,9 @@ import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import ImageUpload from '@/components/ImageUpload';
 import DocumentUpload from '@/components/DocumentUpload';
-import { convertGoogleDriveUrl } from '@/utils/imageUtils';
+import { convertGoogleDriveUrl, getSharpPhotoUrl } from '@/utils/imageUtils';
+import { formatSerialNumber } from '@/utils/serialNumber';
+import { computePlayerCardPdfGrid, drawPlayerCardOnPdf } from '@/utils/playerCardPdf';
 import jsPDF from 'jspdf';
 import {
   buildAdminPlayerPayload,
@@ -428,26 +430,28 @@ const PlayerManagement = () => {
   const generatePlayerCardsPDF = async () => {
     try {
       const playersToExport = filteredPlayers.length > 0 ? filteredPlayers : players;
-      // Serial number = position in the event's full player list (issue #85).
-      // A filtered export must not renumber players.
-      const serialById = new Map(players.map((p, idx) => [p.id, idx + 1]));
+      // Serial badge = the player's STORED serial_number (issue #91).
+      // A filtered export must not renumber players. Players without a
+      // stored serial yet (backfill not run) fall back to their position
+      // in the event's full player list so the badge is never blank.
+      const fallbackById = new Map(players.map((p, idx) => [p.id, idx + 1]));
       toast.info(`Loading ${playersToExport.length} player images...`);
 
       const doc = new jsPDF('p', 'mm', 'a4');
       const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();
 
-      // Card dimensions - portrait cards, 4 across x 3 per A4 page (issue #85)
-      const cardsPerRow = 4;
-      const rowsPerPage = 3;
-      const gap = 3;
+      // Landscape 16:9 template cards, 2 across (issue #92) — the
+      // same template + config as the LED-wall card. (Was portrait
+      // 4x3, issue #85.)
       const margin = 10;
-      const cardPadding = 3;
       const headerHeight = 25; // Space for logo and title
       const marginTop = headerHeight + 5; // Top margin after header
-      const cardWidth = (pageWidth - margin * 2 - (cardsPerRow - 1) * gap) / cardsPerRow;
-      const cardHeight =
-        (pageHeight - marginTop - margin - (rowsPerPage - 1) * gap) / rowsPerPage;
+      const grid = computePlayerCardPdfGrid(pageWidth, pageHeight, {
+        margin,
+        marginTop,
+      });
+      const { cardsPerRow, rowsPerPage, gap, cardWidth, cardHeight } = grid;
 
       // Helper function to load logo
       const loadLogo = () => {
@@ -548,8 +552,9 @@ const PlayerManagement = () => {
         const player = playersToExport[i];
         if (player.photo_url) {
           try {
-            // Use smaller image size to reduce load
-            const convertedUrl = convertGoogleDriveUrl(player.photo_url).replace('=w400', '=w200');
+            // Load the best-size photo: the export prints it large, so
+            // the old w200 source looked soft and stretched.
+            const convertedUrl = getSharpPhotoUrl(player.photo_url);
             const imageData = await loadImageAsBase64(convertedUrl);
             imageCache[player.id] = imageData;
 
@@ -631,110 +636,27 @@ const PlayerManagement = () => {
         const x = margin + col * (cardWidth + gap);
         const y = marginTop + row * (cardHeight + gap);
 
-        // Card face: dark navy, like the broadcast board (issue #85)
-        doc.setFillColor(13, 27, 62);
-        doc.roundedRect(x, y, cardWidth, cardHeight, 2, 2, 'F');
-        doc.setDrawColor(251, 191, 36);
-        doc.setLineWidth(0.4);
-        doc.roundedRect(x, y, cardWidth, cardHeight, 2, 2);
-
-        // Serial badge, top-left (two digits, e.g. 08)
-        const serial = String(serialById.get(player.id) ?? i + 1).padStart(2, '0');
-        doc.setFillColor(251, 191, 36);
-        doc.roundedRect(x + 2.5, y + 2.5, 11, 6.5, 1.5, 1.5, 'F');
-        doc.setTextColor(13, 27, 62);
-        doc.setFontSize(8.5);
-        doc.setFont(undefined, 'bold');
-        doc.text(serial, x + 8, y + 7.2, { align: 'center' });
-
-        // Event label, top-right
-        const eventLabel = doc.splitTextToSize(event?.name || 'PowerAuction', 24)[0] || '';
-        doc.setTextColor(180, 190, 210);
-        doc.setFontSize(6);
-        doc.setFont(undefined, 'bold');
-        doc.text(eventLabel, x + cardWidth - 2.5, y + 7, { align: 'right' });
-
-        // Player photo
-        const photoSize = 26;
-        const photoY = y + 11;
-        const photoX = x + (cardWidth - photoSize) / 2;
-
-        // Use cached image or draw placeholder
-        const imageData = imageCache[player.id];
-        if (imageData) {
-          doc.addImage(imageData, 'JPEG', photoX, photoY, photoSize, photoSize);
-        } else {
-          // Draw placeholder circle with initial
-          doc.setFillColor(225, 29, 46); // PowerAuction red
-          doc.circle(photoX + photoSize / 2, photoY + photoSize / 2, photoSize / 2, 'F');
-          doc.setTextColor(255, 255, 255);
-          doc.setFontSize(14);
-          doc.setFont(undefined, 'bold');
-          doc.text((player.name || '?').charAt(0).toUpperCase(), photoX + photoSize / 2, photoY + photoSize / 2 + 3, { align: 'center' });
-        }
-
-        // Player name
-        let currentY = photoY + photoSize + 5;
-        doc.setTextColor(251, 191, 36);
-        doc.setFontSize(9.5);
-        doc.setFont(undefined, 'bold');
-        const nameLines = doc.splitTextToSize(player.name, cardWidth - 2 * cardPadding).slice(0, 2);
-        doc.text(nameLines, x + cardWidth / 2, currentY, { align: 'center', maxWidth: cardWidth - 2 * cardPadding });
-        currentY += nameLines.length * 3.4;
-
-        // Playing role
-        if (player.position) {
-          doc.setFontSize(8);
-          doc.setFont(undefined, 'normal');
-          doc.setTextColor(255, 255, 255);
-          doc.text(player.position, x + cardWidth / 2, currentY, { align: 'center', maxWidth: cardWidth - 2 * cardPadding });
-          currentY += 3.2;
-        }
-
-        // Batting / bowling style
-        if (player.specialty) {
-          doc.setFontSize(7);
-          doc.setFont(undefined, 'italic');
-          doc.setTextColor(180, 190, 210);
-          const specialtyLines = doc.splitTextToSize(player.specialty, cardWidth - 2 * cardPadding).slice(0, 2);
-          doc.text(specialtyLines, x + cardWidth / 2, currentY, { align: 'center', maxWidth: cardWidth - 2 * cardPadding });
-          currentY += specialtyLines.length * 2.8;
-        }
-
-        // Stats box at the bottom of the card (no phone number on a handout)
-        const stats = player.stats || {};
-        const statPairs = [];
-        if (stats.runs != null || stats.wickets != null) {
-          if (stats.runs != null) statPairs.push({ value: String(stats.runs), label: 'RUNS' });
-          if (stats.wickets != null) statPairs.push({ value: String(stats.wickets), label: 'WICKETS' });
-        } else if (stats.goals != null || stats.assists != null) {
-          if (stats.goals != null) statPairs.push({ value: String(stats.goals), label: 'GOALS' });
-          if (stats.assists != null) statPairs.push({ value: String(stats.assists), label: 'ASSISTS' });
-        }
-        const boxH = 13;
-        const boxY = y + cardHeight - boxH - 3;
-        doc.setFillColor(30, 58, 95);
-        doc.roundedRect(x + 3, boxY, cardWidth - 6, boxH, 1.5, 1.5, 'F');
-        if (statPairs.length > 0) {
-          statPairs.forEach((s, idx) => {
-            const cx = x + 3 + ((cardWidth - 6) * (idx + 0.5)) / statPairs.length;
-            doc.setTextColor(251, 191, 36);
-            doc.setFontSize(10);
-            doc.setFont(undefined, 'bold');
-            doc.text(s.value, cx, boxY + 5.5, { align: 'center' });
-            doc.setTextColor(255, 255, 255);
-            doc.setFontSize(6);
-            doc.setFont(undefined, 'normal');
-            doc.text(s.label, cx, boxY + 10, { align: 'center' });
-          });
-        } else {
-          // No stats: show the category instead
-          const categoryName = categories.find((c) => c.id === player.category_id)?.name || '';
-          doc.setTextColor(255, 255, 255);
-          doc.setFontSize(7.5);
-          doc.setFont(undefined, 'normal');
-          doc.text(categoryName, x + cardWidth / 2, boxY + 8, { align: 'center', maxWidth: cardWidth - 8 });
-        }
+        // Serial badge = the player's STORED serial_number (issue #91).
+        // A filtered export must not renumber players. Players without a
+        // stored serial yet (backfill not run) fall back to their position
+        // in the event's full player list so the badge is never blank.
+        const serial =
+          formatSerialNumber(player.serial_number) ??
+          String(fallbackById.get(player.id) ?? i + 1).padStart(3, '0');
+        // One template, one config (issue #92): the same card the
+        // LED wall shows, drawn with the organiser's field visibility.
+        drawPlayerCardOnPdf(doc, {
+          x,
+          y,
+          width: cardWidth,
+          player,
+          serial,
+          categoryName: categories.find((c) => c.id === player.category_id)?.name,
+          leagueName: event?.name,
+          config: event?.player_card_config,
+          imageData: imageCache[player.id],
+          currentBid: player.current_price ?? player.sold_price ?? player.base_price,
+        });
       }
 
       // Save the PDF
@@ -1069,6 +991,11 @@ const PlayerManagement = () => {
                         </div>
                       </div>
                       <div className="space-y-1 text-sm text-white/80">
+                        {player.serial_number != null && (
+                          <div>
+                            Serial: <span className="font-mono font-bold text-amber-300">#{formatSerialNumber(player.serial_number)}</span>
+                          </div>
+                        )}
                         <div>Base Price: ₹{player.base_price?.toLocaleString()}</div>
                         {player.position && <div>Position: {player.position}</div>}
                         {player.age && <div>Age: {player.age}</div>}

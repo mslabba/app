@@ -337,3 +337,87 @@ def test_manage_organizer_members_list_update_delete():
         assert pg_repo.get_organizer_member(org, "9876543211")["name"] == "Anas P"
     finally:
         pg_repo.clear_organizer_members(org)
+
+
+def test_operator_undo_last_bid_restores_previous(auction_fixture):
+    """Issue #94: undo reverts the last bid call and restores state."""
+    from app.data import pg_repo
+
+    eid = auction_fixture["event_id"]
+    tid = auction_fixture["team_id"]
+    p1 = auction_fixture["p1"]
+
+    pg_repo.update_event(eid, {"status": "in_progress"})
+    pg_repo.upsert_auction_state(eid, {"status": "in_progress", "timer_duration": 60})
+    pg_repo.set_next_player(eid, p1)
+    first = pg_repo.place_bid_atomic(
+        player_id=p1, event_id=eid, team_id=tid, team_name="Tigers", amount=10000
+    )
+    second = pg_repo.place_bid_atomic(
+        player_id=p1, event_id=eid, team_id=tid, team_name="Tigers", amount=15000
+    )
+
+    undone = pg_repo.undo_last_bid_atomic(eid, p1)
+    assert undone["undone_bid"]["id"] == second["id"]
+    assert undone["undone_bid"]["amount"] == 15000
+    assert undone["current_bid"] == 10000
+    assert undone["current_team_id"] == tid
+    state = pg_repo.get_auction_state(eid)
+    assert state["current_bid"] == 10000
+    assert [b["amount"] for b in state["bid_history"]] == [10000]
+
+    undone = pg_repo.undo_last_bid_atomic(eid, p1)
+    assert undone["undone_bid"]["id"] == first["id"]
+    assert undone["current_bid"] is None
+    assert undone["current_team_id"] is None
+    state = pg_repo.get_auction_state(eid)
+    assert state["current_bid"] is None
+    assert state["bid_history"] == []
+
+    with pytest.raises(ValueError):
+        pg_repo.undo_last_bid_atomic(eid, p1)
+
+
+def test_operator_edit_last_bid_amount(auction_fixture):
+    """Issue #94: manual edit corrects the latest bid amount in state."""
+    from app.data import pg_repo
+
+    eid = auction_fixture["event_id"]
+    tid = auction_fixture["team_id"]
+    p1 = auction_fixture["p1"]
+    p2 = auction_fixture["p2"]
+
+    pg_repo.update_event(eid, {"status": "in_progress"})
+    pg_repo.upsert_auction_state(eid, {"status": "in_progress", "timer_duration": 60})
+    pg_repo.set_next_player(eid, p1)
+    first = pg_repo.place_bid_atomic(
+        player_id=p1, event_id=eid, team_id=tid, team_name="Tigers", amount=10000
+    )
+    second = pg_repo.place_bid_atomic(
+        player_id=p1, event_id=eid, team_id=tid, team_name="Tigers", amount=15000
+    )
+
+    edited = pg_repo.edit_last_bid_atomic(eid, p1, second["id"], 25000)
+    assert edited["id"] == second["id"]
+    assert edited["amount"] == 25000
+    state = pg_repo.get_auction_state(eid)
+    assert state["current_bid"] == 25000
+    assert [b["amount"] for b in state["bid_history"]] == [10000, 25000]
+
+    # Must stay above the previous bid.
+    with pytest.raises(ValueError):
+        pg_repo.edit_last_bid_atomic(eid, p1, second["id"], 10000)
+    # Only the latest bid for the lot may be edited.
+    with pytest.raises(ValueError):
+        pg_repo.edit_last_bid_atomic(eid, p1, first["id"], 30000)
+    # Must stay within the team's remaining budget (500k).
+    with pytest.raises(ValueError):
+        pg_repo.edit_last_bid_atomic(eid, p1, second["id"], 600000)
+
+    # A lone bid may not drop below the player's base price (10000).
+    pg_repo.set_next_player(eid, p2)
+    only = pg_repo.place_bid_atomic(
+        player_id=p2, event_id=eid, team_id=tid, team_name="Tigers", amount=10000
+    )
+    with pytest.raises(ValueError):
+        pg_repo.edit_last_bid_atomic(eid, p2, only["id"], 5000)
