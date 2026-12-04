@@ -147,4 +147,28 @@ describe('PlayerCard (issue #92)', () => {
     expect(html).toContain('ARJUN NAIR');
     expect(html).toContain('027');
   });
+
+  it('renders the stadium template when the config picks it, classic otherwise', () => {
+    const stadiumHtml = renderCard({
+      config: { template: 'stadium', stadiumTheme: 'gold' },
+      player: {
+        ...SAMPLE_CARD_PLAYER,
+        batting_style: 'RIGHT HAND',
+        base_price: 200000,
+      },
+    });
+    expect(stadiumHtml).toContain('player-card-stadium');
+    expect(stadiumHtml).toContain('RIGHT HAND');
+    expect(stadiumHtml).toContain('\u20B92,00,000');
+    expect(stadiumHtml).toContain('#f5b301');
+    // The stadium design has no header row or current-bid box.
+    expect(stadiumHtml).not.toContain('PowerAuction');
+    expect(stadiumHtml).not.toContain('\u20B924,000');
+
+    // Default (no template picked) is still the classic card.
+    const classicHtml = renderCard();
+    expect(classicHtml).not.toContain('player-card-stadium');
+    expect(classicHtml).toContain('PowerAuction');
+    expect(classicHtml).toContain('\u20B924,000');
+  });
 });

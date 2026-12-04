@@ -2,6 +2,7 @@
 // tests, and the repo's Jest config does not map the `@/` webpack
 // alias (existing `@/` imports in tested files are mocked there).
 import { extractCardStats, normalizePlayerCardConfig } from '../lib/playerCardConfig';
+import StadiumPlayerCard from './StadiumPlayerCard';
 import { formatSerialNumber } from '../utils/serialNumber';
 import { convertGoogleDriveUrl, getSharpPhotoUrl } from '../utils/imageUtils';
 import { cn } from '../lib/utils';
@@ -61,6 +62,22 @@ export default function PlayerCard({
   className,
 }) {
   const cfg = normalizePlayerCardConfig(config);
+  // Stadium template: a separate 16:9 design (floodlit stadium
+  // background, pills + batting banner, photo + opening price). The
+  // Classic template below is untouched and stays the default —
+  // events that never picked a template render exactly as before.
+  if (cfg.template === 'stadium') {
+    return (
+      <StadiumPlayerCard
+        player={player}
+        categoryName={categoryName}
+        config={cfg}
+        photoSrc={photoSrc}
+        baseFontMax={baseFontMax}
+        className={className}
+      />
+    );
+  }
   const stats = extractCardStats(player, cfg);
   const serial = formatSerialNumber(player?.serial_number);
   const category = categoryName ?? player?.category_name;

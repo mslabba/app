@@ -52,8 +52,11 @@ import ImageUpload from '@/components/ImageUpload';
 import PlayerCard from '@/components/PlayerCard';
 import {
   PLAYER_CARD_CONFIG_FIELDS,
+  PLAYER_CARD_TEMPLATES,
   SAMPLE_CARD_CURRENT_BID,
   SAMPLE_CARD_PLAYER,
+  SAMPLE_STADIUM_PLAYER,
+  STADIUM_CARD_THEMES,
   normalizePlayerCardConfig,
 } from '@/lib/playerCardConfig';
 import {
@@ -1934,6 +1937,86 @@ const EventSettings = () => {
                 card — and the same settings — appear on the LED wall /
                 display board and in the player-card PDF export.
               </p>
+              <div className="space-y-2">
+                <Label className="text-white/90">Template</Label>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {PLAYER_CARD_TEMPLATES.map((template) => {
+                    const selected =
+                      normalizePlayerCardConfig(formData.player_card_config)
+                        .template === template.id;
+                    return (
+                      <button
+                        key={template.id}
+                        type="button"
+                        onClick={() =>
+                          setFormData({
+                            ...formData,
+                            player_card_config: normalizePlayerCardConfig({
+                              ...formData.player_card_config,
+                              template: template.id,
+                            }),
+                          })
+                        }
+                        className={`rounded-xl border px-4 py-2.5 text-left ${
+                          selected
+                            ? 'border-red-300/70 bg-white/10'
+                            : 'border-white/10 bg-white/5 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="block text-sm font-semibold text-white">
+                          {template.name}
+                        </span>
+                        <span className="block text-[11px] text-white/50">
+                          {template.tagline}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-white/50">
+                  The PDF export always uses the Classic layout — the
+                  Stadium design is a 16:9 screen card with a photo
+                  background and does not translate to the printed card.
+                </p>
+              </div>
+              {normalizePlayerCardConfig(formData.player_card_config)
+                .template === 'stadium' && (
+                <div className="space-y-2">
+                  <Label className="text-white/90">Stadium colour</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {STADIUM_CARD_THEMES.map((theme) => {
+                      const selected =
+                        normalizePlayerCardConfig(formData.player_card_config)
+                          .stadiumTheme === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          title={theme.name}
+                          aria-label={`${theme.name} theme`}
+                          onClick={() =>
+                            setFormData({
+                              ...formData,
+                              player_card_config: normalizePlayerCardConfig({
+                                ...formData.player_card_config,
+                                stadiumTheme: theme.id,
+                              }),
+                            })
+                          }
+                          className={`h-8 w-8 rounded-full border-2 ${
+                            selected
+                              ? 'border-white ring-2 ring-white/60'
+                              : 'border-white/25 hover:border-white/60'
+                          }`}
+                          style={{
+                            background: `linear-gradient(135deg, ${theme.preview[0]} 50%, ${theme.accent} 50%)`,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="grid gap-2 sm:grid-cols-2">
                 {PLAYER_CARD_CONFIG_FIELDS.map((field) => (
                   <div
@@ -1974,7 +2057,12 @@ const EventSettings = () => {
                   onClick={() =>
                     setFormData({
                       ...formData,
-                      player_card_config: normalizePlayerCardConfig(null),
+                      player_card_config: normalizePlayerCardConfig({
+                        ...formData.player_card_config,
+                        ...Object.fromEntries(
+                          PLAYER_CARD_CONFIG_FIELDS.map((f) => [f.key, true])
+                        ),
+                      }),
                     })
                   }
                 >
@@ -1983,7 +2071,12 @@ const EventSettings = () => {
               </div>
               <div className="mx-auto max-w-xl">
                 <PlayerCard
-                  player={SAMPLE_CARD_PLAYER}
+                  player={
+                    normalizePlayerCardConfig(formData.player_card_config)
+                      .template === 'stadium'
+                      ? SAMPLE_STADIUM_PLAYER
+                      : SAMPLE_CARD_PLAYER
+                  }
                   leagueName={formData.name || 'FASHION PREMIER LEAGUE'}
                   categoryName={SAMPLE_CARD_PLAYER.category_name}
                   currentBid={SAMPLE_CARD_CURRENT_BID}
