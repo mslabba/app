@@ -124,3 +124,142 @@ describe('BoardPlayerView', () => {
     expect(html).toContain('A+');
   });
 });
+
+describe('BoardPlayerView — Stadium template', () => {
+  const STADIUM = { template: 'stadium', stadiumTheme: 'red' };
+  const PLAYER_WITH_SR = {
+    ...PLAYER,
+    stats: { matches: 26, runs: 756, wickets: 15, strike_rate: 142.6 },
+  };
+
+  function renderStadium(props = {}, player = PLAYER_WITH_SR) {
+    return renderToStaticMarkup(
+      <BoardPlayerView
+        player={player}
+        serial="001"
+        categoryName="A+"
+        currentBid={250000}
+        basePrice={200000}
+        hasBids
+        leadingTeam={{ name: 'Kochi Strikers', logoUrl: 'https://example.com/kochi.png' }}
+        cardConfig={STADIUM}
+        {...props}
+      />
+    );
+  }
+
+  it('renders the stadium background in the selected colourway', () => {
+    const html = renderStadium();
+    expect(html).toContain('player-card-stadium-bg.jpg');
+    expect(html).toContain('data-theme="red"');
+    // Red accent, sampled from the shared design's serial pill.
+    expect(html).toContain('#ff2020');
+    // Classic navy gradient is gone.
+    expect(html).not.toContain('#040b26');
+    expect(html).not.toContain('bg-[#1e40af]');
+  });
+
+  it('shows the batting banner when a style is stored, in place of the speciality line', () => {
+    const html = renderStadium(
+      {},
+      { ...PLAYER_WITH_SR, extra_fields: { batting_style: 'Left Hand' } }
+    );
+    expect(html).toContain('Left Hand');
+    // The speciality ("Right Hand") is not also shown.
+    expect(html).not.toContain('Right Hand');
+  });
+
+  it('falls back to the speciality line when no batting style is stored', () => {
+    const html = renderStadium();
+    expect(html).toContain('Right Hand');
+  });
+
+  it('shows matches/runs/wickets only — no strike rate, like the 16:9 card', () => {
+    const html = renderStadium();
+    expect(html).toContain('MATCHES');
+    expect(html).toContain('RUNS');
+    expect(html).toContain('WICKETS');
+    expect(html).not.toContain('STRIKE RATE');
+    expect(html).not.toContain('142.6');
+  });
+
+  it('still shows the live current bid + leading team when bids exist', () => {
+    const html = renderStadium();
+    expect(html).toContain('CURRENT BID');
+    expect(html).toContain('\u20B92,50,000');
+    expect(html).toContain('LEADING TEAM');
+    expect(html).toContain('KOCHI STRIKERS');
+    expect(html).toContain('OPENING PRICE');
+    expect(html).toContain('\u20B92,00,000');
+    expect(html).not.toContain('AWAITING FIRST BID');
+  });
+
+  it('shows OPENING PRICE + AWAITING FIRST BID when no bids exist', () => {
+    const html = renderStadium({ hasBids: false, currentBid: null, leadingTeam: null });
+    expect(html).toContain('OPENING PRICE');
+    expect(html).toContain('\u20B92,00,000');
+    expect(html).toContain('AWAITING FIRST BID');
+    expect(html).not.toContain('CURRENT BID');
+  });
+
+  it('fills the photo frame (object-cover) in Stadium mode', () => {
+    const html = renderStadium();
+    expect(html).toContain('object-cover');
+    expect(html).toContain('https://example.com/shubman.jpg');
+  });
+
+  it('honours the photo toggle — no player photo when switched off', () => {
+    const html = renderStadium(
+      {
+        hasBids: false,
+        currentBid: null,
+        leadingTeam: null,
+        cardConfig: { ...STADIUM, showPhoto: false },
+      },
+      PLAYER_WITH_SR
+    );
+    expect(html).not.toContain('https://example.com/shubman.jpg');
+    // The board's bid panel still carries the opening price.
+    expect(html).toContain('\u20B92,00,000');
+  });
+
+  it('honours the serial and opening-price toggles', () => {
+    const html = renderStadium({
+      hasBids: false,
+      currentBid: null,
+      leadingTeam: null,
+      cardConfig: { ...STADIUM, showSerial: false, showBasePrice: false },
+    });
+    expect(html).not.toContain('001');
+    expect(html).not.toContain('OPENING PRICE');
+    expect(html).not.toContain('\u20B92,00,000');
+    expect(html).toContain('AWAITING FIRST BID');
+  });
+
+  it('falls back to Classic for an unknown template id', () => {
+    const html = renderView({
+      cardConfig: { template: 'neon', stadiumTheme: 'red' },
+      player: PLAYER_WITH_SR,
+    });
+    expect(html).not.toContain('player-card-stadium-bg.jpg');
+    expect(html).toContain('bg-cyan-400');
+    expect(html).toContain('STRIKE RATE');
+  });
+
+  it('Classic shows the strike rate — the board keeps its four-stat row', () => {
+    const html = renderToStaticMarkup(
+      <BoardPlayerView
+        player={PLAYER_WITH_SR}
+        serial="001"
+        categoryName="A+"
+        currentBid={250000}
+        basePrice={200000}
+        hasBids
+        leadingTeam={{ name: 'Kochi Strikers', logoUrl: 'https://example.com/kochi.png' }}
+      />
+    );
+    expect(html).toContain('STRIKE RATE');
+    expect(html).toContain('142.6');
+    expect(html).not.toContain('player-card-stadium-bg.jpg');
+  });
+});

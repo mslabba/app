@@ -1,8 +1,10 @@
 /**
  * Public live board (/live/:publicToken) — the full-screen board layout
- * from the board mockups, NOT the 16:9 PlayerCard template (that
- * template is only used by Event Settings preview + the PDF export,
- * and is untouched here).
+ * from the board mockups. The player view honours the event's
+ * `player_card_config` (Stadium template + colourway, Classic
+ * default, carried by the public payload) — see BoardPlayerView; the
+ * 16:9 PlayerCard component itself is only used by Event Settings
+ * preview + the PDF export.
  *
  * The BroadcastShell header carries the mockup arrangement (event left,
  * PowerAuction right). Below it, one of two views, driven by the
@@ -233,6 +235,7 @@ export default function LivePlayerBoard() {
             basePrice={player.base_price}
             hasBids={hasBids}
             leadingTeam={leadingTeam}
+            cardConfig={data?.event?.player_card_config}
           />
         ) : null}
       </div>

@@ -1,8 +1,9 @@
 /**
  * Organizer display board (/display/:eventId) — the full-screen board
- * layout from the board mockups, NOT the 16:9 PlayerCard template
- * (that template is only used by Event Settings preview + the PDF
- * export, and is untouched here).
+ * layout from the board mockups. The player view honours the event's
+ * `player_card_config` (Stadium template + colourway, Classic
+ * default) — see BoardPlayerView; the 16:9 PlayerCard component
+ * itself is only used by Event Settings preview + the PDF export.
  *
  * Top bar: event logo + name left, PowerAuction right (BoardTopBar).
  * Below it, one of two views, driven by the auction state's
@@ -444,6 +445,7 @@ const AuctionDisplay = () => {
             basePrice={currentPlayer?.base_price ?? currentPlayer?.current_price}
             hasBids={hasBids}
             leadingTeam={leadingTeam}
+            cardConfig={event?.player_card_config}
           />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
