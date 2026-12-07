@@ -41,8 +41,10 @@ export const DEFAULT_PLAYER_CARD_CONFIG = Object.fromEntries(
  * stadium background, pills + huge name + batting-style banner on
  * the left, tall photo frame with the opening price overlaid on the
  * right. The stadium template has no header / league-badge row and
- * shows the opening (base) price only — never the live current bid,
- * same rule as the PDF export.
+ * shows the opening (base) price only — never the live current bid —
+ * on the 16:9 card and in the PDF export; the display board adapts
+ * the same visual language but still shows the live current bid in
+ * its bid panel (see BoardPlayerView).
  */
 export const PLAYER_CARD_TEMPLATES = [
   {

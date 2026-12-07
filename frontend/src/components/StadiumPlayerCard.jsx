@@ -43,7 +43,7 @@ function StumpsIcon({ className }) {
   );
 }
 
-const STAT_ICONS = { matches: BallIcon, runs: BatsIcon, wickets: StumpsIcon };
+export const STAT_ICONS = { matches: BallIcon, runs: BatsIcon, wickets: StumpsIcon };
 
 /**
  * Stadium player-card template (Dec 2026, WhatsApp-shared design).
@@ -63,11 +63,15 @@ const STAT_ICONS = { matches: BallIcon, runs: BatsIcon, wickets: StumpsIcon };
  * PowerAuction header / league-badge row, the speciality line is not
  * shown, the stats row is matches/runs/wickets only (no strike
  * rate), and only the opening (base) price shows — never the live
- * current bid. Every field still honours the same `config` toggles;
- * the batting banner only renders when a batting style is stored on
- * the player (`extra_fields.batting_style` / `batting_style`) —
- * there is no batting-style column on the Player model, so a player
- * without one gets no banner rather than an invented value.
+ * current bid. That last rule is for this 16:9 card and the PDF
+ * export; the display board adapts the same visual language but
+ * still shows the live current bid in its bid panel (see
+ * BoardPlayerView). Every field still honours the same `config`
+ * toggles; the batting banner only renders when a batting style is
+ * stored on the player (`extra_fields.batting_style` /
+ * `batting_style`) — there is no batting-style column on the Player
+ * model, so a player without one gets no banner rather than an
+ * invented value.
  *
  * `baseFontMax` caps the card's base font size (the whole card is
  * sized in em off it), mirroring PlayerCard: 16px in the Event
