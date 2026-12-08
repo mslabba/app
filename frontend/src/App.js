@@ -155,6 +155,11 @@ function App() {
               <Route path="/signup" element={<LandingSignUp />} />
               <Route path="/privacy-policy" element={<LandingPrivacy />} />
               <Route path="/terms-of-service" element={<LandingTerms />} />
+              {/* Auth pages live in the landing shell too, so the new Nav
+                  (with its Log in link) doesn't drop users into the old design. */}
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
             </Route>
             <Route path="/player-registration" element={<PlayerRegistrationPage />} />
             <Route path="/live-auction" element={<LiveAuctionPage />} />
@@ -174,10 +179,7 @@ function App() {
             {/* App / public operational routes */}
             <Route path="/test" element={<TestPage />} />
             <Route path="/test-cloudinary" element={<CloudinaryTest />} />
-            <Route path="/login" element={<LoginPage />} />
             <Route path="/logout" element={<LogoutPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/contact-legacy" element={<ContactPage />} />
             <Route path="/promote-to-admin" element={<PromoteToAdmin />} />
             <Route path="/display/:eventId" element={<AuctionDisplay />} />

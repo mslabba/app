@@ -4,7 +4,13 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Mail, Lock, User, Phone, ArrowRight } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
-import { MarketingShell, LOGO_SRC } from '@/marketing/components/MarketingShell';
+import useSeo from '@/marketing/landing/hooks/useSeo';
+import { Field } from '@/marketing/landing/components/site/Field';
+import {
+  AuthLayout,
+  AuthButton,
+  AuthLoading,
+} from '@/marketing/landing/components/site/Auth';
 import Captcha from '@/components/Captcha';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -24,9 +30,7 @@ const RegisterPage = () => {
   const navigate = useNavigate();
   const { isAuthenticated, isSuperAdmin, isEventOrganizer, loading: authLoading } = useAuth();
 
-  useEffect(() => {
-    document.title = 'Create Account — PowerAuction';
-  }, []);
+  useSeo('Create Account — PowerAuction', 'Create your PowerAuction organizer account to run league player auctions.');
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
@@ -67,155 +71,128 @@ const RegisterPage = () => {
   };
 
   if (authLoading) {
-    return (
-      <div className="pa-auth__loading">
-        <div>
-          <div className="pa-auth__spinner" aria-hidden="true" />
-          <p>Checking authentication…</p>
-        </div>
-      </div>
-    );
+    return <AuthLoading />;
   }
 
   return (
-    <MarketingShell>
-      <div className="pa-bg-radial pa-auth">
-        <div className="pa-auth__card pa-auth__card--wide">
-          <div className="pa-auth__brand">
-            <Link to="/" className="pa-auth__brand-link" aria-label="PowerAuction home">
-              <img src={LOGO_SRC} alt="" width={48} height={48} decoding="async" />
-              <span className="pa-nav__logo-text">
-                <span className="pa-nav__logo-name">
-                  Power<span className="pa-nav__logo-accent">Auction</span>
-                </span>
-                <span className="pa-nav__logo-tagline">Powered by Turgut</span>
-              </span>
-            </Link>
-            <p>Create your organizer account</p>
-          </div>
+    <AuthLayout
+      testId="register-page"
+      cardTestId="register-card"
+      wide
+      eyebrow="Register"
+      title={[{ text: 'Create your' }, { text: 'account.', className: 'text-[var(--volt)]' }]}
+      intro="Create your organizer account"
+    >
+      <form onSubmit={handleSubmit} className="grid gap-5">
+        <Field
+          id="display_name"
+          label="Full name"
+          type="text"
+          icon={User}
+          placeholder="Enter your full name"
+          value={formData.display_name}
+          onChange={(e) => handleChange('display_name', e.target.value)}
+          required
+          autoComplete="name"
+        />
 
-          <form onSubmit={handleSubmit}>
-            <div className="pa-auth__field">
-              <label htmlFor="display_name">Full name</label>
-              <div className="pa-auth__input-wrap">
-                <User size={18} aria-hidden="true" />
-                <input
-                  id="display_name"
-                  type="text"
-                  placeholder="Enter your full name"
-                  value={formData.display_name}
-                  onChange={(e) => handleChange('display_name', e.target.value)}
-                  required
-                  autoComplete="name"
-                />
-              </div>
-            </div>
+        <Field
+          id="email"
+          label="Email"
+          type="email"
+          icon={Mail}
+          placeholder="you@league.com"
+          value={formData.email}
+          onChange={(e) => handleChange('email', e.target.value)}
+          required
+          autoComplete="email"
+        />
 
-            <div className="pa-auth__field">
-              <label htmlFor="email">Email</label>
-              <div className="pa-auth__input-wrap">
-                <Mail size={18} aria-hidden="true" />
-                <input
-                  id="email"
-                  type="email"
-                  placeholder="you@league.com"
-                  value={formData.email}
-                  onChange={(e) => handleChange('email', e.target.value)}
-                  required
-                  autoComplete="email"
-                />
-              </div>
-            </div>
+        <Field
+          id="mobile_number"
+          label="Mobile number"
+          type="tel"
+          icon={Phone}
+          placeholder="Enter your mobile number"
+          value={formData.mobile_number}
+          onChange={(e) => handleChange('mobile_number', e.target.value)}
+          required
+          autoComplete="tel"
+        />
 
-            <div className="pa-auth__field">
-              <label htmlFor="mobile_number">Mobile number</label>
-              <div className="pa-auth__input-wrap">
-                <Phone size={18} aria-hidden="true" />
-                <input
-                  id="mobile_number"
-                  type="tel"
-                  placeholder="Enter your mobile number"
-                  value={formData.mobile_number}
-                  onChange={(e) => handleChange('mobile_number', e.target.value)}
-                  required
-                  autoComplete="tel"
-                />
-              </div>
-            </div>
+        <Field
+          id="password"
+          label="Password"
+          type="password"
+          icon={Lock}
+          placeholder="Create a password"
+          value={formData.password}
+          onChange={(e) => handleChange('password', e.target.value)}
+          required
+          autoComplete="new-password"
+        />
 
-            <div className="pa-auth__field">
-              <label htmlFor="password">Password</label>
-              <div className="pa-auth__input-wrap">
-                <Lock size={18} aria-hidden="true" />
-                <input
-                  id="password"
-                  type="password"
-                  placeholder="Create a password"
-                  value={formData.password}
-                  onChange={(e) => handleChange('password', e.target.value)}
-                  required
-                  autoComplete="new-password"
-                />
-              </div>
-            </div>
-
-            <div className="pa-auth__field">
-              <label htmlFor="role">Role</label>
-              <div className="pa-auth__input-wrap">
-                <User size={18} aria-hidden="true" />
-                <select
-                  id="role"
-                  value={formData.role}
-                  onChange={(e) => handleChange('role', e.target.value)}
-                >
-                  <option value="event_organizer">Event Organizer</option>
-                </select>
-              </div>
-              <p className="pa-auth__hint">
-                Event organizers can create and manage events, categories, sponsors, players, and control auctions.
-              </p>
-            </div>
-
-            <div className="pa-auth__check">
-              <input
-                id="terms"
-                type="checkbox"
-                checked={termsAccepted}
-                onChange={(e) => setTermsAccepted(e.target.checked)}
-              />
-              <label htmlFor="terms">
-                I agree to the{' '}
-                <Link to="/terms-of-service" target="_blank" rel="noopener noreferrer">
-                  Terms of Service
-                </Link>{' '}
-                and{' '}
-                <Link to="/privacy-policy" target="_blank" rel="noopener noreferrer">
-                  Privacy Policy
-                </Link>
-              </label>
-            </div>
-
-            <Captcha ref={captchaRef} onVerify={setCaptchaVerified} />
-
-            <button
-              type="submit"
-              className="pa-btn pa-btn--primary"
-              style={{ width: '100%' }}
-              disabled={loading || !termsAccepted || !captchaVerified}
-            >
-              {loading ? 'Creating account…' : 'Create account'}
-              {!loading && <ArrowRight size={16} aria-hidden="true" />}
-            </button>
-          </form>
-
-          <div className="pa-auth__footer">
-            <p style={{ margin: 0 }}>
-              Already have an account? <Link to="/login">Sign in</Link>
-            </p>
-          </div>
+        <div>
+          <Field
+            id="role"
+            label="Role"
+            as="select"
+            icon={User}
+            value={formData.role}
+            onChange={(e) => handleChange('role', e.target.value)}
+          >
+            <option value="event_organizer">Event Organizer</option>
+          </Field>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+            Event organizers can create and manage events, categories, sponsors, players, and control auctions.
+          </p>
         </div>
-      </div>
-    </MarketingShell>
+
+        <div className="flex items-start gap-3">
+          <input
+            id="terms"
+            type="checkbox"
+            checked={termsAccepted}
+            onChange={(e) => setTermsAccepted(e.target.checked)}
+            className="mt-1 h-4 w-4 shrink-0 accent-[var(--gold)]"
+          />
+          <label htmlFor="terms" className="text-sm leading-relaxed text-slate-300">
+            I agree to the{' '}
+            <Link
+              to="/terms-of-service"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-bold text-[var(--volt)] transition-colors hover:text-white"
+            >
+              Terms of Service
+            </Link>{' '}
+            and{' '}
+            <Link
+              to="/privacy-policy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-bold text-[var(--volt)] transition-colors hover:text-white"
+            >
+              Privacy Policy
+            </Link>
+          </label>
+        </div>
+
+        <Captcha ref={captchaRef} onVerify={setCaptchaVerified} />
+
+        <AuthButton loading={loading} loadingLabel="Creating account…" disabled={loading || !termsAccepted || !captchaVerified}>
+          Create account
+          <ArrowRight size={16} aria-hidden="true" />
+        </AuthButton>
+      </form>
+
+      <p className="mt-6 text-center text-sm text-slate-300">
+        Already have an account?{' '}
+        <Link to="/login" className="font-bold text-[var(--volt)] transition-colors hover:text-white">
+          Sign in
+        </Link>
+      </p>
+    </AuthLayout>
   );
 };
 

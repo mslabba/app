@@ -110,4 +110,17 @@ if (config.enableVisualEdits || config.enableHealthCheck) {
   };
 }
 
+// Jest: mirror the webpack `@` alias so tests can import app code the same
+// way the app does (react-scripts' jest config does not pick up the alias
+// from jsconfig/webpack on its own).
+webpackConfig.jest = {
+  configure: (jestConfig) => {
+    jestConfig.moduleNameMapper = {
+      ...jestConfig.moduleNameMapper,
+      '^@/(.*)$': '<rootDir>/src/$1',
+    };
+    return jestConfig;
+  },
+};
+
 module.exports = webpackConfig;

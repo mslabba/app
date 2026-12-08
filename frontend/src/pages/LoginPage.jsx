@@ -5,7 +5,15 @@ import { toast } from 'sonner';
 import { Mail, Lock, Chrome, ArrowRight } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import axios from 'axios';
-import { MarketingShell, LOGO_SRC } from '@/marketing/components/MarketingShell';
+import useSeo from '@/marketing/landing/hooks/useSeo';
+import { Field } from '@/marketing/landing/components/site/Field';
+import {
+  AuthLayout,
+  AuthButton,
+  AuthSecondaryButton,
+  AuthDivider,
+  AuthLoading,
+} from '@/marketing/landing/components/site/Auth';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -19,9 +27,7 @@ const LoginPage = () => {
   const navigate = useNavigate();
   const { isAuthenticated, isSuperAdmin, isEventOrganizer, loading: authLoading } = useAuth();
 
-  useEffect(() => {
-    document.title = 'Login — PowerAuction';
-  }, []);
+  useSeo('Login — PowerAuction', 'Sign in to PowerAuction to manage your league auction.');
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
@@ -89,165 +95,140 @@ const LoginPage = () => {
   };
 
   if (authLoading) {
-    return (
-      <div className="pa-auth__loading">
-        <div>
-          <div className="pa-auth__spinner" aria-hidden="true" />
-          <p>Checking authentication…</p>
-        </div>
-      </div>
-    );
+    return <AuthLoading />;
   }
 
   return (
-    <MarketingShell>
-      <div className="pa-bg-radial pa-auth">
-        <div className="pa-auth__card" data-testid="login-card">
-          <div className="pa-auth__brand">
-            <Link to="/" className="pa-auth__brand-link" aria-label="PowerAuction home">
-              <img src={LOGO_SRC} alt="" width={48} height={48} decoding="async" />
-              <span className="pa-nav__logo-text">
-                <span className="pa-nav__logo-name">
-                  Power<span className="pa-nav__logo-accent">Auction</span>
-                </span>
-                <span className="pa-nav__logo-tagline">Powered by Turgut</span>
-              </span>
-            </Link>
-            <p>Sign in to manage your auction</p>
-          </div>
+    <>
+      <AuthLayout
+        testId="login-page"
+        cardTestId="login-card"
+        eyebrow="Log in"
+        title={[{ text: 'Welcome' }, { text: 'back.', className: 'text-[var(--volt)]' }]}
+        intro="Sign in to manage your auction"
+      >
+        <form onSubmit={handleEmailLogin} data-testid="login-form" className="grid gap-5">
+          <Field
+            id="email"
+            label="Email"
+            type="email"
+            icon={Mail}
+            placeholder="you@league.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            data-testid="email-input"
+          />
 
-          <form onSubmit={handleEmailLogin} data-testid="login-form">
-            <div className="pa-auth__field">
-              <label htmlFor="email">Email</label>
-              <div className="pa-auth__input-wrap">
-                <Mail size={18} aria-hidden="true" />
-                <input
-                  id="email"
-                  type="email"
-                  placeholder="you@league.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                  autoComplete="email"
-                  data-testid="email-input"
-                />
-              </div>
-            </div>
+          <Field
+            id="password"
+            label="Password"
+            type="password"
+            icon={Lock}
+            placeholder="Enter your password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            autoComplete="current-password"
+            data-testid="password-input"
+            labelAction={
+              <button
+                type="button"
+                className="font-mono-data text-xs uppercase tracking-[0.2em] text-[var(--volt)] transition-colors hover:text-white"
+                onClick={() => setShowForgotPassword(true)}
+              >
+                Forgot password?
+              </button>
+            }
+          />
 
-            <div className="pa-auth__field">
-              <div className="pa-auth__label-row">
-                <label htmlFor="password">Password</label>
+          <AuthButton loading={loading} loadingLabel="Signing in…" testId="login-submit-button">
+            Sign In
+            <ArrowRight size={16} aria-hidden="true" />
+          </AuthButton>
+        </form>
+
+        <AuthDivider>Or continue with</AuthDivider>
+
+        <AuthSecondaryButton
+          onClick={handleGoogleLogin}
+          disabled={loading}
+          testId="google-login-button"
+        >
+          <Chrome size={18} aria-hidden="true" />
+          Sign in with Google
+        </AuthSecondaryButton>
+
+        <p className="mt-6 text-center text-sm text-slate-300">
+          Don&apos;t have an account?{' '}
+          <Link to="/register" className="font-bold text-[var(--volt)] transition-colors hover:text-white">
+            Create account
+          </Link>
+        </p>
+      </AuthLayout>
+
+      {showForgotPassword && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-password-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !resetLoading) {
+              setShowForgotPassword(false);
+              setResetEmail('');
+            }
+          }}
+        >
+          <div className="w-full max-w-md border border-white/10 bg-[#0D111A] p-6 sm:p-8">
+            <h2
+              id="reset-password-title"
+              className="font-display text-4xl font-black uppercase italic leading-none"
+            >
+              Reset your password
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-slate-300">
+              Enter your email address and we&apos;ll send you a link to reset your password.
+            </p>
+            <form onSubmit={handleForgotPassword} className="mt-6 grid gap-5">
+              <Field
+                id="reset-email"
+                label="Email"
+                type="email"
+                icon={Mail}
+                placeholder="Enter your email"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                required
+                autoFocus
+                autoComplete="email"
+              />
+              <div className="flex gap-3">
                 <button
                   type="button"
-                  className="pa-auth__link"
-                  onClick={() => setShowForgotPassword(true)}
+                  className="inline-flex h-12 flex-1 items-center justify-center border border-white/15 font-display text-base font-bold uppercase tracking-wider text-white transition-colors hover:border-[var(--volt)] hover:text-[var(--volt)] disabled:opacity-60"
+                  onClick={() => {
+                    setShowForgotPassword(false);
+                    setResetEmail('');
+                  }}
+                  disabled={resetLoading}
                 >
-                  Forgot password?
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="clip-tag inline-flex h-12 flex-1 items-center justify-center bg-[var(--gold)] font-display text-base font-extrabold uppercase tracking-wider text-[#07090E] transition-colors hover:bg-white disabled:opacity-60"
+                  disabled={resetLoading}
+                >
+                  {resetLoading ? 'Sending…' : 'Send reset link'}
                 </button>
               </div>
-              <div className="pa-auth__input-wrap">
-                <Lock size={18} aria-hidden="true" />
-                <input
-                  id="password"
-                  type="password"
-                  placeholder="Enter your password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  autoComplete="current-password"
-                  data-testid="password-input"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="pa-btn pa-btn--primary"
-              style={{ width: '100%', marginTop: '0.5rem' }}
-              disabled={loading}
-              data-testid="login-submit-button"
-            >
-              {loading ? 'Signing in…' : 'Sign In'}
-              {!loading && <ArrowRight size={16} aria-hidden="true" />}
-            </button>
-          </form>
-
-          <div className="pa-auth__divider">Or continue with</div>
-
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            className="pa-btn pa-btn--secondary"
-            style={{ width: '100%' }}
-            disabled={loading}
-            data-testid="google-login-button"
-          >
-            <Chrome size={18} aria-hidden="true" />
-            Sign in with Google
-          </button>
-
-          <div className="pa-auth__footer">
-            <p style={{ margin: 0 }}>
-              Don&apos;t have an account? <Link to="/register">Create account</Link>
-            </p>
+            </form>
           </div>
         </div>
-
-        {showForgotPassword && (
-          <div
-            className="pa-modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="reset-password-title"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !resetLoading) {
-                setShowForgotPassword(false);
-                setResetEmail('');
-              }
-            }}
-          >
-            <div className="pa-modal">
-              <h2 id="reset-password-title">Reset your password</h2>
-              <p>Enter your email address and we&apos;ll send you a link to reset your password.</p>
-              <form onSubmit={handleForgotPassword}>
-                <div className="pa-auth__field">
-                  <label htmlFor="reset-email">Email</label>
-                  <div className="pa-auth__input-wrap">
-                    <Mail size={18} aria-hidden="true" />
-                    <input
-                      id="reset-email"
-                      type="email"
-                      placeholder="Enter your email"
-                      value={resetEmail}
-                      onChange={(e) => setResetEmail(e.target.value)}
-                      required
-                      autoFocus
-                      autoComplete="email"
-                    />
-                  </div>
-                </div>
-                <div className="pa-modal__actions">
-                  <button
-                    type="button"
-                    className="pa-btn pa-btn--secondary pa-btn--sm"
-                    onClick={() => {
-                      setShowForgotPassword(false);
-                      setResetEmail('');
-                    }}
-                    disabled={resetLoading}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="pa-btn pa-btn--primary pa-btn--sm" disabled={resetLoading}>
-                    {resetLoading ? 'Sending…' : 'Send reset link'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-      </div>
-    </MarketingShell>
+      )}
+    </>
   );
 };
 
