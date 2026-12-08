@@ -6,12 +6,17 @@ Returns plain dicts compatible with existing FastAPI / Pydantic code paths.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.data.serializers import (
     auction_state_to_dict,
@@ -421,6 +426,39 @@ def _next_serial_number(s: Session, event_id: str) -> int:
     return max(start, top + 1) if top is not None else start
 
 
+def _serial_lock_key(event_id: str) -> int:
+    """Stable 64-bit advisory-lock key for one event's serials."""
+    digest = hashlib.sha256(f"player-serial:{event_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _acquire_serial_lock(s: Session, event_id: str) -> None:
+    """Take the transaction-scoped advisory lock for an event's serials.
+
+    Every serial allocator (approve / create / backfill) takes this lock
+    before reading the current max, so two concurrent approvals can
+    never read the same max and hand out the same number. The lock is
+    held until the transaction commits or rolls back. Different events
+    use different keys and never block each other.
+    """
+    s.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"),
+        {"key": _serial_lock_key(event_id)},
+    )
+
+
+def _is_serial_conflict(exc: IntegrityError) -> bool:
+    """True when an IntegrityError is the (event_id, serial_number)
+    unique-constraint violation — the backstop for a writer that
+    bypassed the advisory lock (e.g. old code during a rolling
+    deploy). Anything else must propagate."""
+    orig = getattr(exc, "orig", None)
+    name = getattr(getattr(orig, "diag", None), "constraint_name", None)
+    if name:
+        return name == "uq_players_event_serial"
+    return "uq_players_event_serial" in str(orig or exc)
+
+
 def get_player(player_id: str) -> Optional[dict[str, Any]]:
     with _session() as s:
         p = s.get(Player, player_id)
@@ -735,6 +773,27 @@ def finalize_bid_atomic(player_id: str, event_id: str) -> dict[str, Any]:
 
 
 def create_player(data: dict[str, Any]) -> dict[str, Any]:
+    """Create a player, allocating a serial when none is given.
+
+    The serial allocation is serialized per event (advisory lock) and,
+    as a backstop, a unique-constraint collision on an auto-allocated
+    serial is retried once with a fresh max instead of failing the
+    request. An explicitly supplied serial that collides is a caller
+    error and is not retried.
+    """
+    auto_serial = data.get("serial_number") is None
+    for attempt in range(2):
+        try:
+            return _create_player_once(data)
+        except IntegrityError as e:
+            if not auto_serial or attempt == 1 or not _is_serial_conflict(e):
+                raise
+            logger.warning(
+                "serial conflict on auto-allocated number, retrying once"
+            )
+
+
+def _create_player_once(data: dict[str, Any]) -> dict[str, Any]:
     with _session() as s:
         # Ensure event_id from category
         event_id = data.get("event_id")
@@ -744,9 +803,11 @@ def create_player(data: dict[str, Any]) -> dict[str, Any]:
                 event_id = cat.event_id
         # Stored serial (issue #91): honour an explicit number (bulk
         # upload assigns its own sequence), otherwise take the next one
-        # for the event.
+        # for the event. The advisory lock makes the read-max-then-write
+        # atomic across concurrent creators.
         serial_number = data.get("serial_number")
         if serial_number is None and event_id:
+            _acquire_serial_lock(s, event_id)
             serial_number = _next_serial_number(s, event_id)
         p = Player(
             id=data["id"],
@@ -908,6 +969,33 @@ def approve_registration_atomic(
     category_id: str,
     base_price: int,
 ) -> dict[str, Any]:
+    """Create player from registration and mark registration approved.
+
+    Serial allocation is serialized per event (advisory lock), so
+    parallel bulk approvals can no longer read the same max and hand
+    out the same number. As a backstop, a unique-constraint collision
+    is retried once with a fresh max instead of failing the request.
+    """
+    for attempt in range(2):
+        try:
+            return _approve_registration_atomic_once(
+                registration_id, category_id=category_id, base_price=base_price
+            )
+        except IntegrityError as e:
+            if attempt == 1 or not _is_serial_conflict(e):
+                raise
+            logger.warning(
+                "serial conflict on approval %s, retrying once",
+                registration_id,
+            )
+
+
+def _approve_registration_atomic_once(
+    registration_id: str,
+    *,
+    category_id: str,
+    base_price: int,
+) -> dict[str, Any]:
     """Create player from registration and mark registration approved."""
     with _session() as s:
         r = s.get(PlayerRegistration, registration_id)
@@ -921,15 +1009,19 @@ def approve_registration_atomic(
         extra = dict(r.extra_fields or {})
         if getattr(r, "email", None) and "email" not in extra:
             extra["email"] = r.email
+        event_id = r.event_id or cat.event_id
+        # Serial allocation is locked per event (see _acquire_serial_lock)
+        # before the max is read, so concurrent approvals serialize.
+        _acquire_serial_lock(s, event_id)
         p = Player(
             id=player_id,
-            event_id=r.event_id or cat.event_id,
+            event_id=event_id,
             category_id=category_id,
             name=r.name or "Unknown",
             base_price=base_price,
             # Stored serial (issue #91): next number for the event,
             # starting from the event's serial_starting_number.
-            serial_number=_next_serial_number(s, r.event_id or cat.event_id),
+            serial_number=_next_serial_number(s, event_id),
             age=r.age,
             position=r.position,
             specialty=r.specialty,
@@ -956,21 +1048,35 @@ def approve_registration_atomic(
 
 
 def backfill_serial_numbers(event_id: str) -> dict[str, int]:
-    """Assign stored serials to already-approved players (issue #91).
+    """Assign stored serials to already-approved players (issue #91),
+    and repair duplicate serials.
 
-    Players that already have a serial keep it; unnumbered players get
-    the next numbers in approval order (registration approved_at, then
-    id for players with no registration). Idempotent: re-running assigns
-    only players that are still unnumbered, continuing after the
-    highest serial already assigned.
+    Players that already have a unique serial keep it. Unnumbered
+    players get the next numbers in approval order (registration
+    approved_at, then id for players with no registration). Players
+    that SHARE a serial with another player are duplicates: the one
+    approved first keeps the number and the rest are renumbered,
+    continuing after the highest serial in the event, in approval
+    order. Idempotent: re-running assigns only players that are still
+    unnumbered or duplicated. The advisory lock serializes this
+    against concurrent approvals, so no new duplicate can appear
+    while the repair runs.
     """
     with _session() as s:
+        _acquire_serial_lock(s, event_id)
         players = _event_player_rows(s, event_id)
         numbered = [p for p in players if p.serial_number is not None]
         unnumbered = [p for p in players if p.serial_number is None]
-        if not unnumbered:
+        # Duplicates: same serial on more than one player. The first in
+        # approval order keeps it; the rest are renumbered.
+        by_serial: dict[int, list] = {}
+        for p in numbered:
+            by_serial.setdefault(p.serial_number, []).append(p)
+        duplicates = [p for group in by_serial.values() if len(group) > 1 for p in group]
+        if not unnumbered and not duplicates:
             return {
                 "assigned": 0,
+                "repaired": 0,
                 "already_numbered": len(numbered),
                 "total_players": len(players),
             }
@@ -986,19 +1092,27 @@ def backfill_serial_numbers(event_id: str) -> dict[str, int]:
             if reg.player_id:
                 approved_at[reg.player_id] = reg.approved_at
         far_future = datetime.max.replace(tzinfo=timezone.utc)
-        unnumbered.sort(
-            key=lambda p: (approved_at.get(p.id) or far_future, p.id)
-        )
+
+        def _order(p):
+            return (approved_at.get(p.id) or far_future, p.id)
+
+        # Keepers: the first of each serial in approval order.
+        keepers: set[str] = set()
+        for group in by_serial.values():
+            keepers.add(sorted(group, key=_order)[0].id)
+        to_number = [p for p in duplicates if p.id not in keepers] + unnumbered
+        to_number.sort(key=_order)
         start = _serial_start_for_event(s, event_id)
         top = max((p.serial_number for p in numbered), default=None)
         nxt = max(start, top + 1) if top is not None else start
-        for p in unnumbered:
+        for p in to_number:
             p.serial_number = nxt
             nxt += 1
         s.commit()
         return {
-            "assigned": len(unnumbered),
-            "already_numbered": len(numbered),
+            "assigned": len(to_number),
+            "repaired": len(to_number) - len(unnumbered),
+            "already_numbered": len(numbered) - (len(to_number) - len(unnumbered)),
             "total_players": len(players),
         }
 

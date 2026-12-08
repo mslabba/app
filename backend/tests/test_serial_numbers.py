@@ -253,14 +253,24 @@ def test_backfill_assigns_in_approval_order_and_is_idempotent():
         )
 
     result = pg_repo.backfill_serial_numbers(event_id)
-    assert result == {"assigned": 3, "already_numbered": 0, "total_players": 3}
+    assert result == {
+        "assigned": 3,
+        "repaired": 0,
+        "already_numbered": 0,
+        "total_players": 3,
+    }
     assert pg_repo.get_player(pids["bravo"])["serial_number"] == 1
     assert pg_repo.get_player(pids["alpha"])["serial_number"] == 2
     assert pg_repo.get_player(pids["charlie"])["serial_number"] == 3
 
     # Re-running assigns nothing.
     again = pg_repo.backfill_serial_numbers(event_id)
-    assert again == {"assigned": 0, "already_numbered": 3, "total_players": 3}
+    assert again == {
+        "assigned": 0,
+        "repaired": 0,
+        "already_numbered": 3,
+        "total_players": 3,
+    }
 
     # A new approval continues after the highest serial.
     reg_id = _make_registration(pg_repo, suffix, event_id, "reg-new")
@@ -268,3 +278,162 @@ def test_backfill_assigns_in_approval_order_and_is_idempotent():
         reg_id, category_id=cat_id, base_price=10000
     )
     assert res["serial_number"] == 4
+
+
+@pytestmark_pg
+def test_approve_assigns_distinct_serials_under_parallel_calls():
+    # The bug: bulk approve fires all approvals in parallel and every
+    # call read the same max, so several players got the same serial.
+    # The per-event advisory lock must serialize the allocations.
+    import threading
+
+    from app.data import pg_repo
+
+    suffix = uuid.uuid4().hex[:8]
+    event_id, cat_id = _make_event(pg_repo, suffix, serial_start=1)
+    reg_ids = [
+        _make_registration(pg_repo, suffix, event_id, f"p{i}") for i in range(6)
+    ]
+    results: list[int] = []
+    errors: list[BaseException] = []
+
+    def _approve(reg_id):
+        try:
+            res = pg_repo.approve_registration_atomic(
+                reg_id, category_id=cat_id, base_price=10000
+            )
+            results.append(res["serial_number"])
+        except BaseException as e:  # noqa: BLE001 - surfaced below
+            errors.append(e)
+
+    threads = [threading.Thread(target=_approve, args=(r,)) for r in reg_ids]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert sorted(results) == [1, 2, 3, 4, 5, 6]
+
+
+@pytestmark_pg
+def test_backfill_repairs_duplicate_serials_and_leaves_unique_ones():
+    # Duplicates can only exist where migration 0011 never ran, so the
+    # test drops the unique constraint, plants the duplicates the user
+    # saw, repairs, and restores the constraint.
+    from sqlalchemy import text
+
+    from app.data import pg_repo
+    from app.data.pg_repo import _session
+    from app.models import Player
+
+    suffix = uuid.uuid4().hex[:8]
+    event_id, cat_id = _make_event(pg_repo, suffix, serial_start=1)
+    pids = {
+        "alpha": f"test-serial-dup-a-{suffix}",
+        "bravo": f"test-serial-dup-b-{suffix}",
+        "charlie": f"test-serial-dup-c-{suffix}",
+        "delta": f"test-serial-dup-d-{suffix}",
+    }
+    with _session() as s:
+        s.execute(
+            text(
+                "ALTER TABLE players DROP CONSTRAINT IF EXISTS"
+                " uq_players_event_serial"
+            )
+        )
+        s.commit()
+    try:
+        # alpha and bravo share serial 1; charlie has unique 2; delta
+        # has none. Approval order: alpha first, then bravo, then delta.
+        with _session() as s:
+            s.add(
+                Player(
+                    id=pids["alpha"],
+                    event_id=event_id,
+                    category_id=cat_id,
+                    name="alpha",
+                    base_price=10000,
+                    status="available",
+                    serial_number=1,
+                )
+            )
+            s.add(
+                Player(
+                    id=pids["bravo"],
+                    event_id=event_id,
+                    category_id=cat_id,
+                    name="bravo",
+                    base_price=10000,
+                    status="available",
+                    serial_number=1,
+                )
+            )
+            s.add(
+                Player(
+                    id=pids["charlie"],
+                    event_id=event_id,
+                    category_id=cat_id,
+                    name="charlie",
+                    base_price=10000,
+                    status="available",
+                    serial_number=2,
+                )
+            )
+            s.add(
+                Player(
+                    id=pids["delta"],
+                    event_id=event_id,
+                    category_id=cat_id,
+                    name="delta",
+                    base_price=10000,
+                    status="available",
+                    serial_number=None,
+                )
+            )
+            s.commit()
+        approved_order = [
+            ("alpha", datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)),
+            ("bravo", datetime(2026, 11, 21, 10, 0, tzinfo=timezone.utc)),
+            ("delta", datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc)),
+        ]
+        for name, at in approved_order:
+            reg_id = _make_registration(pg_repo, suffix, event_id, f"reg-{name}")
+            pg_repo.update_registration(
+                reg_id,
+                {
+                    "status": "approved",
+                    "approved_at": at,
+                    "player_id": pids[name],
+                },
+            )
+
+        result = pg_repo.backfill_serial_numbers(event_id)
+        assert result == {
+            "assigned": 2,
+            "repaired": 1,
+            "already_numbered": 2,
+            "total_players": 4,
+        }
+        assert pg_repo.get_player(pids["alpha"])["serial_number"] == 1
+        assert pg_repo.get_player(pids["bravo"])["serial_number"] == 3
+        assert pg_repo.get_player(pids["charlie"])["serial_number"] == 2
+        assert pg_repo.get_player(pids["delta"])["serial_number"] == 4
+
+        # Re-running finds nothing to do.
+        again = pg_repo.backfill_serial_numbers(event_id)
+        assert again == {
+            "assigned": 0,
+            "repaired": 0,
+            "already_numbered": 4,
+            "total_players": 4,
+        }
+    finally:
+        with _session() as s:
+            s.execute(
+                text(
+                    "ALTER TABLE players ADD CONSTRAINT"
+                    " uq_players_event_serial UNIQUE (event_id, serial_number)"
+                )
+            )
+            s.commit()

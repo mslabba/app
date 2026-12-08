@@ -153,19 +153,23 @@ const PlayerRegistrationManagement = () => {
 
   const handleBackfillSerials = async () => {
     // Stored serials (issue #91): players approved before serials
-    // existed have none. Idempotent — players that already have a
-    // serial keep it, so this is safe to re-run.
-    if (!window.confirm('Assign serial numbers to approved players who do not have one yet? Players are numbered in approval order, starting from the event\u2019s starting number. Players that already have a serial keep theirs.')) return;
+    // existed have none, and parallel bulk approvals could hand the
+    // same number to two players. Idempotent — players that already
+    // have a unique serial keep it, so this is safe to re-run. It also
+    // repairs duplicates: the first-approved player keeps the shared
+    // number and the rest are renumbered after the highest serial.
+    if (!window.confirm('Assign serial numbers to approved players who do not have one yet, and repair any duplicate serial numbers? Players are numbered in approval order, starting from the event\u2019s starting number. Players that already have a unique serial keep theirs.')) return;
     try {
       setBackfillingSerials(true);
       const res = await axios.post(`${API}/events/${eventId}/backfill-serial-numbers`, {}, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const { assigned = 0, already_numbered = 0, total_players = 0 } = res.data || {};
+      const { assigned = 0, repaired = 0, already_numbered = 0, total_players = 0 } = res.data || {};
       if (assigned === 0) {
         toast.info(`All ${total_players} players already have serial numbers.`);
       } else {
-        toast.success(`Assigned serial numbers to ${assigned} player${assigned === 1 ? '' : 's'} (${already_numbered} already had one).`);
+        const repairNote = repaired > 0 ? ` (including ${repaired} duplicate${repaired === 1 ? '' : 's'} repaired)` : '';
+        toast.success(`Assigned serial numbers to ${assigned} player${assigned === 1 ? '' : 's'}${repairNote} (${already_numbered} already had one).`);
       }
       await fetchData();
     } catch (error) {
