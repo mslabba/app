@@ -9,7 +9,7 @@ const MobileSignupBar = () => {
   const {
     pathname
   } = useLocation();
-  if (pathname === "/signup") return null;
+  if (pathname === "/signup" || pathname === "/login" || pathname === "/register" || pathname === "/reset-password") return null;
   return /*#__PURE__*/<div data-testid="mobile-sticky-signup-bar" className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-white/10 bg-[#07090E]/90 px-4 py-3 backdrop-blur-xl md:hidden">{/*#__PURE__*/<a href={`tel:${PHONE_TEL}`} data-testid="mobile-sticky-call-button" aria-label="Call PowerAuction" className="grid h-12 w-12 shrink-0 place-items-center border border-white/20 text-[var(--gold)]">{/*#__PURE__*/<Phone className="h-5 w-5" />}</a>}{/*#__PURE__*/<Link to="/signup" data-testid="mobile-sticky-signup-button" className="flex h-12 flex-1 items-center justify-center bg-[var(--gold)] font-display text-lg font-extrabold uppercase tracking-wider text-[#07090E]">Sign Up Free</Link>}</div>;
 };
 export { Footer };

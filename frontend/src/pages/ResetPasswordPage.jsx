@@ -1,12 +1,11 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Lock, CheckCircle } from 'lucide-react';
 import { toast } from 'sonner';
+import useSeo from '@/marketing/landing/hooks/useSeo';
+import { Field } from '@/marketing/landing/components/site/Field';
+import { AuthLayout, AuthButton } from '@/marketing/landing/components/site/Auth';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -19,6 +18,8 @@ const ResetPasswordPage = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+
+  useSeo('Reset Password — PowerAuction', 'Set a new password for your PowerAuction account.');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -69,96 +70,98 @@ const ResetPasswordPage = () => {
 
   if (!token) {
     return (
-      <div className="min-h-screen app-bg flex items-center justify-center">
-        <Card className="w-full max-w-md glass border-white/20">
-          <CardContent className="p-8 text-center">
-            <Lock className="w-16 h-16 text-red-500 mx-auto mb-4" />
-            <h2 className="text-2xl font-bold text-white mb-2">Invalid Reset Link</h2>
-            <p className="text-white/80 mb-6">This password reset link is invalid or expired.</p>
-            <Button onClick={() => navigate('/login')} className="w-full">
+      <AuthLayout
+        testId="reset-password-page"
+        eyebrow="Reset password"
+        title={[{ text: 'Reset your' }, { text: 'password.', className: 'text-[var(--volt)]' }]}
+        intro="Enter your new password below"
+      >
+        <div className="flex flex-col items-center text-center">
+          <Lock className="h-16 w-16 text-[var(--crimson)]" aria-hidden="true" />
+          <h2 className="mt-6 font-display text-4xl font-black uppercase italic leading-none">
+            Invalid Reset Link
+          </h2>
+          <p className="mt-3 text-sm leading-relaxed text-slate-300">
+            This password reset link is invalid or expired.
+          </p>
+          <div className="mt-8 w-full">
+            <AuthButton type="button" onClick={() => navigate('/login')}>
               Back to Login
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
+            </AuthButton>
+          </div>
+        </div>
+      </AuthLayout>
     );
   }
 
   if (success) {
     return (
-      <div className="min-h-screen app-bg flex items-center justify-center">
-        <Card className="w-full max-w-md glass border-white/20">
-          <CardContent className="p-8 text-center">
-            <CheckCircle className="w-16 h-16 text-green-500 mx-auto mb-4" />
-            <h2 className="text-2xl font-bold text-white mb-2">Password Reset Successful!</h2>
-            <p className="text-white/80 mb-6">Your password has been reset successfully. Redirecting to login...</p>
-          </CardContent>
-        </Card>
-      </div>
+      <AuthLayout
+        testId="reset-password-page"
+        eyebrow="Reset password"
+        title={[{ text: 'Reset your' }, { text: 'password.', className: 'text-[var(--volt)]' }]}
+        intro="Enter your new password below"
+      >
+        <div className="flex flex-col items-center text-center">
+          <CheckCircle className="h-16 w-16 text-[var(--lime)]" aria-hidden="true" />
+          <h2 className="mt-6 font-display text-4xl font-black uppercase italic leading-none">
+            Password Reset Successful!
+          </h2>
+          <p className="mt-3 text-sm leading-relaxed text-slate-300">
+            Your password has been reset successfully. Redirecting to login...
+          </p>
+        </div>
+      </AuthLayout>
     );
   }
 
   return (
-    <div className="min-h-screen app-bg flex items-center justify-center p-4">
-      <Card className="w-full max-w-md glass border-white/20">
-        <CardHeader>
-          <div className="flex items-center justify-center mb-4">
-            <Lock className="w-12 h-12 text-white" />
-          </div>
-          <CardTitle className="text-center text-white text-2xl">Reset Your Password</CardTitle>
-          <p className="text-center text-white/80 text-sm mt-2">Enter your new password below</p>
-        </CardHeader>
-        <CardContent className="p-6">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <Label htmlFor="password" className="text-white">New Password</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="bg-white/10 border-white/20 text-white placeholder:text-white/40"
-                placeholder="Enter new password"
-                required
-                minLength={6}
-              />
-            </div>
+    <AuthLayout
+      testId="reset-password-page"
+      eyebrow="Reset password"
+      title={[{ text: 'Reset your' }, { text: 'password.', className: 'text-[var(--volt)]' }]}
+      intro="Enter your new password below"
+    >
+      <form onSubmit={handleSubmit} className="grid gap-5">
+        <Field
+          id="password"
+          label="New Password"
+          type="password"
+          icon={Lock}
+          placeholder="Enter new password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          required
+          minLength={6}
+        />
 
-            <div>
-              <Label htmlFor="confirmPassword" className="text-white">Confirm Password</Label>
-              <Input
-                id="confirmPassword"
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="bg-white/10 border-white/20 text-white placeholder:text-white/40"
-                placeholder="Confirm new password"
-                required
-                minLength={6}
-              />
-            </div>
+        <Field
+          id="confirmPassword"
+          label="Confirm Password"
+          type="password"
+          icon={Lock}
+          placeholder="Confirm new password"
+          value={confirmPassword}
+          onChange={(e) => setConfirmPassword(e.target.value)}
+          required
+          minLength={6}
+        />
 
-            <Button
-              type="submit"
-              className="w-full bg-white text-red-700 hover:bg-white/90"
-              disabled={loading}
-            >
-              {loading ? 'Resetting Password...' : 'Reset Password'}
-            </Button>
+        <AuthButton loading={loading} loadingLabel="Resetting Password...">
+          Reset Password
+        </AuthButton>
 
-            <div className="text-center">
-              <button
-                type="button"
-                onClick={() => navigate('/login')}
-                className="text-white/80 hover:text-white text-sm"
-              >
-                Back to Login
-              </button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+        <div className="text-center">
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="font-mono-data text-xs uppercase tracking-[0.2em] text-slate-300 transition-colors hover:text-[var(--volt)]"
+          >
+            Back to Login
+          </button>
+        </div>
+      </form>
+    </AuthLayout>
   );
 };
 
