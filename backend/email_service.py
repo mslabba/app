@@ -328,23 +328,27 @@ def send_new_user_registration_notification(user_data: dict) -> bool:
         return False
 
 
-def send_contact_form_notification(contact_data: dict) -> bool:
-    """Send admin email notification to powerauction@inraylabs.com when a new contact / demo request form is submitted"""
-    try:
-        name = contact_data.get("name", "N/A")
-        email = contact_data.get("email", "N/A")
-        mobile = contact_data.get("mobile", "N/A")
-        organization = contact_data.get("organization", "N/A")
-        sport = contact_data.get("sport", "N/A")
-        user_message = contact_data.get("message", "N/A")
-        submitted_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+# League signups (the /signup form, sent to /api/contact with source="signup")
+# get an extra notification here, in addition to the admin notification above.
+SIGNUP_NOTIFICATION_EMAIL = os.getenv("SIGNUP_NOTIFICATION_EMAIL", "mslabba86@gmail.com")
 
-        message = MIMEMultipart("alternative")
-        message["Subject"] = f"[PowerAuction] New Demo Request: {name}{f' ({organization})' if organization else ''}"
-        message["From"] = f"{FROM_NAME} <{FROM_EMAIL}>"
-        message["To"] = ADMIN_NOTIFICATION_EMAIL
 
-        html_body = f"""
+def _build_contact_notification_message(contact_data: dict, recipient: str, subject: str, heading: str) -> MIMEMultipart:
+    """Build the admin notification email for a contact / demo request / league signup."""
+    name = contact_data.get("name", "N/A")
+    email = contact_data.get("email", "N/A")
+    mobile = contact_data.get("mobile", "N/A")
+    organization = contact_data.get("organization", "N/A")
+    sport = contact_data.get("sport", "N/A")
+    user_message = contact_data.get("message", "N/A")
+    submitted_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    message = MIMEMultipart("alternative")
+    message["Subject"] = subject
+    message["From"] = f"{FROM_NAME} <{FROM_EMAIL}>"
+    message["To"] = recipient
+
+    html_body = f"""
         <!DOCTYPE html>
         <html>
         <head>
@@ -362,7 +366,7 @@ def send_contact_form_notification(contact_data: dict) -> bool:
         <body>
             <div class="container">
                 <div class="header">
-                    <h2>📬 PowerAuction - New Contact / Demo Request</h2>
+                    <h2>{heading}</h2>
                 </div>
                 <div class="content">
                     <p>A new demo request was submitted on PowerAuction:</p>
@@ -382,15 +386,60 @@ def send_contact_form_notification(contact_data: dict) -> bool:
         </html>
         """
 
-        message.attach(MIMEText(html_body, "html"))
+    message.attach(MIMEText(html_body, "html"))
+    return message
 
-        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as server:
-            server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(message)
+
+def _send_notification_message(message) -> bool:
+    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as server:
+        server.login(SMTP_USER, SMTP_PASSWORD)
+        server.send_message(message)
+    return True
+
+
+def send_contact_form_notification(contact_data: dict) -> bool:
+    """Send admin email notification to powerauction@inraylabs.com when a new contact / demo request form is submitted"""
+    try:
+        name = contact_data.get("name", "N/A")
+        organization = contact_data.get("organization", "N/A")
+        email = contact_data.get("email", "N/A")
+        message = _build_contact_notification_message(
+            contact_data,
+            ADMIN_NOTIFICATION_EMAIL,
+            f"[PowerAuction] New Demo Request: {name}{f' ({organization})' if organization else ''}",
+            "📬 PowerAuction - New Contact / Demo Request",
+        )
+        _send_notification_message(message)
 
         print(f"Admin contact notification sent to {ADMIN_NOTIFICATION_EMAIL} for demo request from {email}")
         return True
     except Exception as e:
         print(f"Failed to send contact admin notification: {str(e)}")
+        return False
+
+
+def send_signup_lead_notification(contact_data: dict) -> bool:
+    """Send an extra notification to mslabba86@gmail.com when a league signup is submitted.
+
+    Signups arrive through the same POST /api/contact endpoint as contact
+    messages, marked source="signup" by the signup form. The admin
+    notification to powerauction@inraylabs.com is still sent as well.
+    """
+    try:
+        name = contact_data.get("name", "N/A")
+        organization = contact_data.get("organization", "N/A")
+        email = contact_data.get("email", "N/A")
+        message = _build_contact_notification_message(
+            contact_data,
+            SIGNUP_NOTIFICATION_EMAIL,
+            f"[PowerAuction] New League Signup: {name}{f' ({organization})' if organization else ''}",
+            "⚡ PowerAuction - New League Signup",
+        )
+        _send_notification_message(message)
+
+        print(f"Signup lead notification sent to {SIGNUP_NOTIFICATION_EMAIL} for signup from {email}")
+        return True
+    except Exception as e:
+        print(f"Failed to send signup lead notification: {str(e)}")
         return False
 

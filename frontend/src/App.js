@@ -4,7 +4,6 @@ import { Toaster } from '@/components/ui/sonner';
 import '@/App.css';
 
 // Pages
-import LandingPage from '@/pages/LandingPage';
 import LoginPage from '@/pages/LoginPage';
 import RegisterPage from '@/pages/RegisterPage';
 import ResetPasswordPage from '@/pages/ResetPasswordPage';
@@ -27,8 +26,6 @@ import TestPage from '@/pages/TestPage';
 import PromoteToAdmin from '@/pages/PromoteToAdmin';
 import LogoutPage from '@/pages/LogoutPage';
 import CloudinaryTest from '@/pages/CloudinaryTest';
-import PrivacyPolicy from '@/pages/PrivacyPolicy';
-import TermsOfService from '@/pages/TermsOfService';
 import ContactPage from '@/pages/ContactPage';
 import UserManagement from '@/pages/UserManagement';
 import Settings from '@/pages/Settings';
@@ -44,17 +41,30 @@ import LiveTeamsBoard from '@/pages/LiveTeamsBoard';
 import ProtectedRoute from '@/components/ProtectedRoute';
 
 // Marketing product pages (new site IA)
-import FeaturesPage from '@/marketing/pages/FeaturesPage';
-import HowItWorksPage from '@/marketing/pages/HowItWorksPage';
 import PlayerRegistrationPage from '@/marketing/pages/PlayerRegistrationPage';
 import LiveAuctionPage from '@/marketing/pages/LiveAuctionPage';
 import TeamManagementPage from '@/marketing/pages/TeamManagementPage';
 import AuctionDashboardPage from '@/marketing/pages/AuctionDashboardPage';
-import SportsPage from '@/marketing/pages/SportsPage';
-import PricingPage from '@/marketing/pages/PricingPage';
-import ContactMarketingPage from '@/marketing/pages/ContactMarketingPage';
-import { BlogIndexPage, BlogPostPage } from '@/marketing/pages/BlogPages';
+import { BlogPostPage } from '@/marketing/pages/BlogPages';
 import ScrollToTop from '@/marketing/components/ScrollToTop';
+
+// New landing site (ported from the offline design snapshot, branch
+// feature/landing-page-redesign) — dark broadcast-style design.
+import LandingShell from '@/marketing/landing/LandingShell';
+import LandingHome from '@/marketing/landing/pages/Home';
+import LandingAbout from '@/marketing/landing/pages/About';
+import LandingServices from '@/marketing/landing/pages/Services';
+import LandingBlog from '@/marketing/landing/pages/Blog';
+import LandingBlogPost from '@/marketing/landing/pages/BlogPost';
+import LandingFaq from '@/marketing/landing/pages/Faq';
+import LandingContact from '@/marketing/landing/pages/Contact';
+import LandingSignUp from '@/marketing/landing/pages/SignUp';
+import LandingPricing from '@/marketing/landing/pages/Pricing';
+import LandingFeatures from '@/marketing/landing/pages/Features';
+import LandingHowItWorks from '@/marketing/landing/pages/HowItWorks';
+import LandingSports from '@/marketing/landing/pages/Sports';
+import LandingPrivacy from '@/marketing/landing/pages/Privacy';
+import LandingTerms from '@/marketing/landing/pages/Terms';
 
 // Dashboard redirect component for authenticated users
 const DashboardRedirect = () => {
@@ -128,19 +138,28 @@ function App() {
         <BrowserRouter>
           <ScrollToTop />
           <Routes>
-            {/* Public marketing site */}
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/features" element={<FeaturesPage />} />
-            <Route path="/how-it-works" element={<HowItWorksPage />} />
+            {/* Public marketing site — new landing design */}
+            <Route element={<LandingShell />}>
+              <Route path="/" element={<LandingHome />} />
+              <Route path="/about" element={<LandingAbout />} />
+              <Route path="/services" element={<LandingServices />} />
+              <Route path="/features" element={<LandingFeatures />} />
+              <Route path="/how-it-works" element={<LandingHowItWorks />} />
+              <Route path="/sports" element={<LandingSports />} />
+              <Route path="/pricing" element={<LandingPricing />} />
+              <Route path="/blog" element={<LandingBlog />} />
+              <Route path="/blog/:slug" element={<LandingBlogPost />} />
+              <Route path="/faq" element={<LandingFaq />} />
+              <Route path="/contact" element={<LandingContact />} />
+              <Route path="/demo" element={<LandingContact />} />
+              <Route path="/signup" element={<LandingSignUp />} />
+              <Route path="/privacy-policy" element={<LandingPrivacy />} />
+              <Route path="/terms-of-service" element={<LandingTerms />} />
+            </Route>
             <Route path="/player-registration" element={<PlayerRegistrationPage />} />
             <Route path="/live-auction" element={<LiveAuctionPage />} />
             <Route path="/team-management" element={<TeamManagementPage />} />
             <Route path="/auction-dashboard" element={<AuctionDashboardPage />} />
-            <Route path="/sports" element={<SportsPage />} />
-            <Route path="/pricing" element={<PricingPage />} />
-            <Route path="/contact" element={<ContactMarketingPage />} />
-            <Route path="/demo" element={<ContactMarketingPage />} />
-            <Route path="/blog" element={<BlogIndexPage />} />
             <Route path="/blog/what-is-a-sports-player-auction" element={<BlogPostPage />} />
             <Route
               path="/launch"
@@ -159,8 +178,6 @@ function App() {
             <Route path="/logout" element={<LogoutPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
-            <Route path="/privacy-policy" element={<PrivacyPolicy />} />
-            <Route path="/terms-of-service" element={<TermsOfService />} />
             <Route path="/contact-legacy" element={<ContactPage />} />
             <Route path="/promote-to-admin" element={<PromoteToAdmin />} />
             <Route path="/display/:eventId" element={<AuctionDisplay />} />
