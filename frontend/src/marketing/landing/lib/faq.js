@@ -1,0 +1,8 @@
+import { PHONE } from "./api";
+
+// FAQ entries carried over from the old site's FAQ, plus the registration
+// payments answer. Kept in lib/ (like blog.js) so tests can import the data
+// without pulling in the accordion UI, which Jest cannot resolve (@/ alias).
+const FAQS = [["What is PowerAuction?", "PowerAuction is player auction software for sports leagues and tournaments. It manages teams, purses, player pools and live bidding, and shows everything on a broadcast-style display."], ["Which sports does it support?", "Cricket and football are fully supported, and organisers also use it for kabaddi, volleyball, badminton and other team sports. Categories, base prices and squad rules are configurable per sport."], ["Do I need special hardware for the LED wall?", "No. Connect any laptop to your LED wall, TV or projector over HDMI and open the full-screen display view."], ["Can team owners follow the auction on their phones?", "Yes. Team owners can follow bids, their remaining purse and their squad from any device."], ["What happens if the operator makes a mistake?", "The operator can undo the last bid or sale in one tap without stopping the auction."], ["How do I add players?", "Import a spreadsheet or share a registration link with players. You can then set categories and base prices."], ["Can players pay registration fees online?", "Yes. You can attach an optional registration fee and collect it through the payment gateway in the registration flow, with clear paid or pending status for each player."], ["How do I get started?", "Fill in the sign-up form with your league details. Our team will contact you to set up your auction."], ["How can I contact you?", `Call ${PHONE} or use the contact form on our Contact page.`]];
+
+export { FAQS };

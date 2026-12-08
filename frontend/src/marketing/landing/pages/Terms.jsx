@@ -1,30 +1,26 @@
-import React, { useEffect } from 'react';
-import { FileText, Mail, Phone, MapPin } from 'lucide-react';
-import { MarketingShell } from '@/marketing/components/MarketingShell';
+import { Fragment } from "react";
+import { PageHero } from "../components/site/PageHero";
+import { Reveal } from "../components/site/Reveal";
+import { SignupBand } from "../components/site/SignupBand";
+import useSeo from "../hooks/useSeo";
+import { Mail, MapPin, Phone } from "lucide-react";
 
-const TermsOfService = () => {
-  useEffect(() => {
-    document.title = 'Terms of Service — PowerAuction';
-  }, []);
-
+function TermsofService() {
+  useSeo("Terms of Service — PowerAuction", "Terms of Service — PowerAuction");
   return (
-    <MarketingShell>
-      <div className="pa-bg-radial">
-        <div className="pa-container pa-legal">
-          <header className="pa-legal__header">
-            <div className="pa-legal__icon pa-legal__icon--terms" aria-hidden="true">
-              <FileText size={28} />
-            </div>
-            <p className="pa-eyebrow" style={{ justifyContent: 'center' }}>Legal</p>
-            <h1 className="pa-h1 pa-mt-sm" style={{ fontSize: 'clamp(2rem, 4vw, 2.75rem)' }}>
-              Terms of Service
-            </h1>
-            <p className="pa-legal__meta">
-              Effective Date: November 13, 2025 · Last Updated: November 13, 2025
-            </p>
-          </header>
-
-          <article className="pa-legal__doc">
+    <Fragment>
+      <PageHero
+        testId="terms-of-service-hero"
+        eyebrow="Legal"
+        lines={[
+          { text: "Terms of" },
+          { text: "Service.", className: "text-[var(--volt)]" },
+        ]}
+        intro="Effective Date: November 13, 2025 · Last Updated: November 13, 2025"
+      />
+      <section className="mx-auto max-w-4xl px-5 py-20 lg:px-8">
+        <Reveal>
+          <article className="pa-landing-legal">
             <section>
               <h2>1. Introduction and Acceptance of Terms</h2>
               <p>
@@ -37,7 +33,7 @@ const TermsOfService = () => {
                 must not access or use our Services.
               </p>
 
-              <div className="pa-legal__callout">
+              <div className="pa-landing-callout">
                 <h4>Operator Information</h4>
                 <ul>
                   <li>
@@ -320,32 +316,32 @@ const TermsOfService = () => {
             <section>
               <h2>10. Contact Information</h2>
               <p>For questions, concerns, or complaints regarding these Terms or our Services:</p>
-              <div className="pa-legal__callout">
+              <div className="pa-landing-callout">
                 <h4>The Power Auction</h4>
                 <h4>General Inquiries</h4>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <Mail size={16} aria-hidden="true" />
                   <span>powerauction@inraylabs.com</span>
                 </div>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <Phone size={16} aria-hidden="true" />
                   <span>+91 9947702294</span>
                 </div>
                 <h4>Legal Matters</h4>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <Mail size={16} aria-hidden="true" />
                   <span>powerauction@inraylabs.com</span>
                 </div>
                 <h4>Grievances (Indian Users)</h4>
                 <p style={{ marginBottom: '0.35rem' }}>Grievance Officer: Muhammed Shihabudeen</p>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <Mail size={16} aria-hidden="true" />
                   <span>powerauction@inraylabs.com</span>
                 </div>
                 <p style={{ fontSize: '0.85rem', color: 'var(--pa-slate-500)', marginTop: '0.35rem' }}>
                   Response Time: Within 24 hours
                 </p>
-                <div className="pa-legal__contact-row" style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--pa-border)' }}>
+                <div className="pa-landing-contact-row" style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--pa-border)' }}>
                   <MapPin size={16} aria-hidden="true" />
                   <div>
                     <p style={{ margin: 0 }}>10/179, Alappuzha, Kerala, India</p>
@@ -373,15 +369,17 @@ const TermsOfService = () => {
               <p>
                 <strong>If you do not agree to these Terms, you must immediately cease using our Services.</strong>
               </p>
-              <div className="pa-legal__callout" style={{ textAlign: 'center' }}>
+              <div className="pa-landing-callout" style={{ textAlign: 'center' }}>
                 <strong>Last Updated: November 13, 2025 · Version: 1.0</strong>
               </div>
             </section>
+          
           </article>
-        </div>
-      </div>
-    </MarketingShell>
+        </Reveal>
+      </section>
+      <SignupBand />
+    </Fragment>
   );
-};
+}
 
-export default TermsOfService;
+export default TermsofService;

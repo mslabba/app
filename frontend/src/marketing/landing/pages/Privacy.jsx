@@ -1,30 +1,26 @@
-import React, { useEffect } from 'react';
-import { Shield, Mail, Phone, MapPin } from 'lucide-react';
-import { MarketingShell } from '@/marketing/components/MarketingShell';
+import { Fragment } from "react";
+import { PageHero } from "../components/site/PageHero";
+import { Reveal } from "../components/site/Reveal";
+import { SignupBand } from "../components/site/SignupBand";
+import useSeo from "../hooks/useSeo";
+import { Mail, MapPin, Phone } from "lucide-react";
 
-const PrivacyPolicy = () => {
-  useEffect(() => {
-    document.title = 'Privacy Policy — PowerAuction';
-  }, []);
-
+function PrivacyPolicy() {
+  useSeo("Privacy Policy — PowerAuction", "Privacy Policy — PowerAuction");
   return (
-    <MarketingShell>
-      <div className="pa-bg-radial">
-        <div className="pa-container pa-legal">
-          <header className="pa-legal__header">
-            <div className="pa-legal__icon" aria-hidden="true">
-              <Shield size={28} />
-            </div>
-            <p className="pa-eyebrow" style={{ justifyContent: 'center' }}>Legal</p>
-            <h1 className="pa-h1 pa-mt-sm" style={{ fontSize: 'clamp(2rem, 4vw, 2.75rem)' }}>
-              Privacy Policy
-            </h1>
-            <p className="pa-legal__meta">
-              Effective Date: November 13, 2025 · Last Updated: November 13, 2025
-            </p>
-          </header>
-
-          <article className="pa-legal__doc">
+    <Fragment>
+      <PageHero
+        testId="privacy-policy-hero"
+        eyebrow="Legal"
+        lines={[
+          { text: "Privacy" },
+          { text: "Policy.", className: "text-[var(--volt)]" },
+        ]}
+        intro="Effective Date: November 13, 2025 · Last Updated: November 13, 2025"
+      />
+      <section className="mx-auto max-w-4xl px-5 py-20 lg:px-8">
+        <Reveal>
+          <article className="pa-landing-legal">
             <section>
               <h2>1. Introduction</h2>
               <p>
@@ -188,17 +184,17 @@ const PrivacyPolicy = () => {
                 If you have any questions, concerns, or requests regarding this Privacy Policy or our privacy practices, please
                 contact us:
               </p>
-              <div className="pa-legal__callout">
+              <div className="pa-landing-callout">
                 <h4>The Power Auction</h4>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <Mail size={16} aria-hidden="true" />
                   <span>powerauction@inraylabs.com</span>
                 </div>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <Phone size={16} aria-hidden="true" />
                   <span>+91 9947702294</span>
                 </div>
-                <div className="pa-legal__contact-row">
+                <div className="pa-landing-contact-row">
                   <MapPin size={16} aria-hidden="true" />
                   <div>
                     <p style={{ margin: 0 }}>10/179, Alappuzha, Kerala, India</p>
@@ -215,11 +211,13 @@ const PrivacyPolicy = () => {
                 agree to its terms.
               </p>
             </section>
+          
           </article>
-        </div>
-      </div>
-    </MarketingShell>
+        </Reveal>
+      </section>
+      <SignupBand />
+    </Fragment>
   );
-};
+}
 
 export default PrivacyPolicy;

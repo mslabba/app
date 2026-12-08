@@ -158,6 +158,78 @@
   color: var(--ink);
 }
 
+/* Legal documents (Privacy / Terms) — plain article markup styled to the
+   landing design. Content is carried over verbatim from the old legal pages. */
+.pa-landing-legal h2 {
+  margin-top: 2.5rem;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 1.9rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  line-height: 1;
+  color: #fff;
+}
+.pa-landing-legal h2:first-child {
+  margin-top: 0;
+}
+.pa-landing-legal h3 {
+  margin-top: 1.75rem;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 1.4rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  line-height: 1.1;
+  color: #fff;
+}
+.pa-landing-legal p {
+  margin-top: 0.9rem;
+  line-height: 1.75;
+  color: #cbd5e1;
+}
+.pa-landing-legal ul,
+.pa-landing-legal ol {
+  margin-top: 0.9rem;
+  padding-left: 1.4rem;
+  line-height: 1.75;
+  color: #cbd5e1;
+}
+.pa-landing-legal ul {
+  list-style: disc;
+}
+.pa-landing-legal ol {
+  list-style: decimal;
+}
+.pa-landing-legal li + li {
+  margin-top: 0.4rem;
+}
+.pa-landing-legal strong {
+  color: #fff;
+}
+.pa-landing-legal a {
+  color: var(--volt);
+  text-decoration: underline;
+}
+.pa-landing-callout {
+  margin-top: 1.25rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: #0d111a;
+  padding: 1.25rem 1.5rem;
+}
+.pa-landing-callout p {
+  margin-top: 0;
+}
+.pa-landing-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+  color: #e2e8f0;
+}
+.pa-landing-contact-row svg {
+  color: var(--gold);
+  flex-shrink: 0;
+}
+
 /* Film-grain overlay (fractal-noise SVG, same as the design snapshot). */
 .pa-landing .grain::after {
   content: '';

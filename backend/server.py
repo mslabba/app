@@ -571,17 +571,23 @@ class ContactSubmission(BaseModel):
     organization: Optional[str] = None
     sport: Optional[str] = None
     message: str
+    # "signup" when the submission comes from the /signup league form
+    # (plain contact messages omit it). Signup leads get an extra
+    # notification to mslabba86@gmail.com on top of the admin one.
+    source: Optional[str] = None
 
 
 @api_router.post("/contact")
 async def contact_submission(data: ContactSubmission):
     """Handle demo request / contact form submissions and notify admin"""
     try:
-        from email_service import send_contact_form_notification
+        from email_service import send_contact_form_notification, send_signup_lead_notification
         import threading
 
         contact_dict = data.dict()
         threading.Thread(target=send_contact_form_notification, args=(contact_dict,), daemon=True).start()
+        if data.source == "signup":
+            threading.Thread(target=send_signup_lead_notification, args=(contact_dict,), daemon=True).start()
         return {"success": True, "message": "Demo request received"}
     except Exception as e:
         logger.error(f"Contact submission error: {e}")

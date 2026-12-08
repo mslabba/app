@@ -50,6 +50,9 @@ function SignUp() {
       // /api/contact (the demo-request endpoint, which emails the admin).
       // Every field the form collects is carried over: league name as the
       // organisation, sport as-is, and teams/date folded into the message.
+      // source: "signup" marks it as a league signup (not a plain contact
+      // message) — the backend sends those an extra notification to
+      // mslabba86@gmail.com on top of the admin one.
       const details = [
         `League signup: ${form.league_name}`,
         form.teams ? `Teams: ${form.teams}` : null,
@@ -65,6 +68,7 @@ function SignUp() {
         organization: form.league_name,
         sport: form.sport,
         message: details,
+        source: "signup",
       });
       setDone(form.name);
       window.scrollTo({
