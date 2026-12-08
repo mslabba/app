@@ -3628,6 +3628,48 @@ def _next_serial_number_firestore(event_id: str) -> int:
     return max(start, max(serials) + 1) if serials else start
 
 
+def _alloc_serials_firestore(
+    event_id: str, count: int = 1, minimum: Optional[int] = None
+) -> int:
+    """Atomically reserve ``count`` serial numbers for the event
+    (Firestore) and return the first one.
+
+    A per-event counter (``last_serial_number`` on the event doc) is
+    read-and-incremented inside a Firestore transaction, so parallel
+    approvals serialize instead of all reading the same max and handing
+    out the same number. When the counter does not exist yet (events
+    created before this change), it is seeded from the highest serial
+    already assigned. ``minimum`` forces the block to start no lower
+    than a known floor (the backfill passes the max it just scanned).
+    The numbering rule is unchanged: next = max(start, highest + 1).
+    """
+    event_ref = db.collection("events").document(event_id)
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def _alloc(transaction):
+        snap = _txn_snapshot(transaction, event_ref)
+        data = snap.to_dict() if snap is not None and snap.exists else {}
+        last = (data or {}).get("last_serial_number")
+        if isinstance(last, int):
+            first = last + 1
+        else:
+            first = _next_serial_number_firestore(event_id)
+        if minimum is not None:
+            first = max(first, minimum)
+        transaction.set(
+            event_ref, {"last_serial_number": first + count - 1}, merge=True
+        )
+        return first
+
+    return _alloc(transaction)
+
+
+def _allocate_serial_firestore(event_id: str) -> int:
+    """Atomically allocate one serial number for the event (Firestore)."""
+    return _alloc_serials_firestore(event_id, 1)
+
+
 @api_router.post("/registrations/{registration_id}/approve")
 async def approve_player_registration(registration_id: str, approval_data: ApprovalRequest, current_user: dict = Depends(require_event_organizer)):
     """Approve a player registration and convert to actual player - only event owner can approve"""
@@ -3674,10 +3716,12 @@ async def approve_player_registration(registration_id: str, approval_data: Appro
         
         # Create actual player. Stored serial (issue #91): the next
         # number for the event, starting from its serial_starting_number.
+        # Allocated transactionally (per-event counter), so parallel
+        # bulk approvals can no longer hand out the same number.
         # The player doc also carries event_id (bulk upload already does);
         # older approval docs stored category_id only.
         event_id = reg_data['event_id']
-        serial_number = _next_serial_number_firestore(event_id)
+        serial_number = _allocate_serial_firestore(event_id)
         player_id = str(uuid.uuid4())
         extra = dict(reg_data.get('extra_fields') or {})
         if reg_data.get('email') and 'email' not in extra:
@@ -3776,8 +3820,10 @@ async def reject_player_registration(registration_id: str, current_user: dict = 
 def _backfill_serial_numbers_firestore(event_id: str) -> dict[str, int]:
     """Firestore half of the backfill (issue #91). See
     backfill_serial_numbers for the contract: players that already have
-    a serial keep it; unnumbered players get the next numbers in
-    approval order. Idempotent."""
+    a unique serial keep it; unnumbered players get the next numbers in
+    approval order; players that SHARE a serial are duplicates — the one
+    approved first keeps the number and the rest are renumbered,
+    continuing after the highest serial in the event. Idempotent."""
     event_doc = db.collection("events").document(event_id).get()
     if not event_doc.exists:
         raise ValueError("Event not found")
@@ -3786,9 +3832,17 @@ def _backfill_serial_numbers_firestore(event_id: str) -> dict[str, int]:
     players = _firestore_event_players(event_id)
     numbered = [p for p in players if isinstance(p.get("serial_number"), int)]
     unnumbered = [p for p in players if not isinstance(p.get("serial_number"), int)]
-    if not unnumbered:
+    # Duplicates: same serial on more than one player.
+    by_serial: dict[int, list] = {}
+    for p in numbered:
+        by_serial.setdefault(p["serial_number"], []).append(p)
+    duplicates = [
+        p for group in by_serial.values() if len(group) > 1 for p in group
+    ]
+    if not unnumbered and not duplicates:
         return {
             "assigned": 0,
+            "repaired": 0,
             "already_numbered": len(numbered),
             "total_players": len(players),
         }
@@ -3822,32 +3876,50 @@ def _backfill_serial_numbers_firestore(event_id: str) -> dict[str, int]:
             approved_at[data["player_id"]] = parsed
 
     far_future = datetime.max.replace(tzinfo=timezone.utc)
-    unnumbered.sort(
-        key=lambda p: (approved_at.get(p["id"]) or far_future, p["id"])
-    )
+
+    def _order(p):
+        return (approved_at.get(p["id"]) or far_future, p["id"])
+
+    # Keepers: the first of each serial in approval order.
+    keepers: set[str] = set()
+    for group in by_serial.values():
+        keepers.add(sorted(group, key=_order)[0]["id"])
+    to_number = [p for p in duplicates if p["id"] not in keepers] + unnumbered
+    to_number.sort(key=_order)
+    # Reserve the block atomically (per-event counter) so a concurrent
+    # approval cannot take the same numbers. The floor is the highest
+    # serial just scanned, so the block never collides with a number
+    # already on a player even if the counter lags behind.
     top = max((p["serial_number"] for p in numbered), default=None)
-    nxt = max(start, top + 1) if top is not None else start
-    for p in unnumbered:
+    floor = max(start, top + 1) if top is not None else start
+    nxt = _alloc_serials_firestore(event_id, len(to_number), minimum=floor)
+    for p in to_number:
         db.collection("players").document(p["id"]).update(
             {"serial_number": nxt}
         )
         nxt += 1
+    repaired = len(to_number) - len(unnumbered)
     return {
-        "assigned": len(unnumbered),
-        "already_numbered": len(numbered),
+        "assigned": len(to_number),
+        "repaired": repaired,
+        "already_numbered": len(numbered) - repaired,
         "total_players": len(players),
     }
 
 
 @api_router.post("/events/{event_id}/backfill-serial-numbers")
 async def backfill_serial_numbers(event_id: str, current_user: dict = Depends(require_event_organizer)):
-    """Assign stored serials to already-approved players (issue #91).
+    """Assign stored serials to already-approved players (issue #91)
+    and repair duplicate serials.
 
     Only the event's organiser can run it. Players that already have a
-    serial keep it; unnumbered players get the next numbers in approval
-    order (registration approved_at, then id for players with no
-    registration). Idempotent: re-running assigns only players that are
-    still unnumbered, continuing after the highest serial assigned.
+    unique serial keep it; unnumbered players get the next numbers in
+    approval order (registration approved_at, then id for players with
+    no registration). Players that share a serial are duplicates: the
+    one approved first keeps the number and the rest are renumbered,
+    continuing after the highest serial in the event. Idempotent:
+    re-running assigns only players that are still unnumbered or
+    duplicated.
     """
     try:
         if not await check_event_ownership(event_id, current_user):
@@ -3931,8 +4003,10 @@ async def create_player(player_data: PlayerCreate, current_user: dict = Depends(
             'name': player_data.name,
             'category_id': player_data.category_id,
             'base_price': player_data.base_price,
-            # Stored serial (issue #91): next number for the event.
-            'serial_number': _next_serial_number_firestore(
+            # Stored serial (issue #91): next number for the event,
+            # allocated transactionally so concurrent creates cannot
+            # hand out the same number.
+            'serial_number': _allocate_serial_firestore(
                 category_data['event_id']
             ),
             'current_price': None,
@@ -4039,9 +4113,13 @@ async def bulk_upload_players(
 
         # Stored serials (issue #91): Firestore rows take the next
         # numbers in sheet order; Postgres assigns inside create_player.
+        # The whole block is reserved atomically (per-event counter), so
+        # a concurrent approval or upload cannot take the same numbers.
+        # Rows that fail validation leave gaps — serials must be unique,
+        # not contiguous.
         next_serial = None
-        if db and not (_USE_POSTGRES and _pg):
-            next_serial = _next_serial_number_firestore(event_id)
+        if db and not (_USE_POSTGRES and _pg) and len(df) > 0:
+            next_serial = _alloc_serials_firestore(event_id, len(df))
 
         for index, row in df.iterrows():
             try:

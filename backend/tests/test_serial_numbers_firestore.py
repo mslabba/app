@@ -3,7 +3,11 @@ Stored serial numbers, Firestore half (issue #91).
 
 Drives server.py's Firestore helpers against an in-memory fake
 Firestore — no live Firestore, no credentials. Mirrors the mocked
-verification used for issue #89. Run:
+verification used for issue #89. The fake transaction emulates
+Firestore's serializable transactions: reads record document
+versions, the commit applies buffered writes only if nothing read
+changed, otherwise it raises Aborted so @firestore.transactional
+retries — the same contract the real server provides. Run:
 
   cd backend
   export PYTHONPATH=.
@@ -14,10 +18,13 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
+from google.api_core import exceptions as api_exceptions
 
 import server
 
@@ -59,15 +66,25 @@ class _DocRef:
         return _Doc(self._doc_id, data)
 
     def update(self, fields):
-        self._collection._docs[self._doc_id].update(fields)
+        with self._collection._db._lock:
+            self._collection._docs[self._doc_id].update(fields)
+            self._collection._bump(self._doc_id)
 
     def set(self, data):
-        self._collection._docs[self._doc_id] = dict(data)
+        with self._collection._db._lock:
+            self._collection._docs[self._doc_id] = dict(data)
+            self._collection._bump(self._doc_id)
 
 
 class _Collection:
-    def __init__(self, docs):
+    def __init__(self, db, name, docs):
+        self._db = db
+        self._name = name
         self._docs = {d["id"]: dict(d) for d in docs}
+        self._versions = {doc_id: 0 for doc_id in self._docs}
+
+    def _bump(self, doc_id):
+        self._versions[doc_id] = self._versions.get(doc_id, 0) + 1
 
     def where(self, field, _op, value):
         return _Query(
@@ -85,14 +102,77 @@ class _Collection:
         return iter(_Doc(doc_id, data) for doc_id, data in self._docs.items())
 
 
+class _FakeTransaction:
+    """Emulates a Firestore transaction: buffered writes, commit only
+    if nothing read since begin changed (else Aborted → the real
+    @firestore.transactional decorator retries)."""
+
+    _read_only = False
+    _max_attempts = 5
+
+    def __init__(self, db):
+        self._db = db
+        self._id = None
+        self._read_versions: dict = {}
+        self._writes: dict = {}
+
+    def _clean_up(self):
+        self._read_versions = {}
+        self._writes = {}
+
+    def _begin(self, retry_id=None):
+        self._id = retry_id or f"txn-{uuid.uuid4().hex[:8]}"
+        self._read_versions = {}
+        self._writes = {}
+
+    def get(self, ref):
+        # Mirrors the real client: Transaction.get yields snapshots.
+        with self._db._lock:
+            data = ref._collection._docs.get(ref._doc_id)
+            self._read_versions[(ref._collection._name, ref._doc_id)] = (
+                ref._collection._versions.get(ref._doc_id, 0)
+            )
+        if data is None:
+            return iter([])
+        return iter([_Doc(ref._doc_id, data)])
+
+    def set(self, ref, data, merge=False):
+        self._writes[(ref._collection._name, ref._doc_id)] = (ref, data, merge)
+
+    def update(self, ref, fields):
+        current = self._writes.get((ref._collection._name, ref._doc_id))
+        base = dict(current[1]) if current else {}
+        base.update(fields)
+        self._writes[(ref._collection._name, ref._doc_id)] = (ref, base, True)
+
+    def _commit(self):
+        with self._db._lock:
+            for (name, doc_id), version in self._read_versions.items():
+                current = self._db._collections[name]._versions.get(doc_id, 0)
+                if current != version:
+                    raise api_exceptions.Aborted("fake transaction conflict")
+            for (name, doc_id), (ref, data, merge) in self._writes.items():
+                coll = self._db._collections[name]
+                if merge:
+                    coll._docs.setdefault(doc_id, {}).update(data)
+                else:
+                    coll._docs[doc_id] = dict(data)
+                coll._bump(doc_id)
+
+
 class _FakeFirestore:
     def __init__(self, collections):
+        self._lock = threading.RLock()
         self._collections = {
-            name: _Collection(docs) for name, docs in collections.items()
+            name: _Collection(self, name, docs)
+            for name, docs in collections.items()
         }
 
     def collection(self, name):
-        return self._collections.setdefault(name, _Collection([]))
+        return self._collections.setdefault(name, _Collection(self, name, []))
+
+    def transaction(self):
+        return _FakeTransaction(self)
 
 
 @pytest.fixture()
@@ -167,7 +247,12 @@ def test_next_serial_never_goes_below_start(fake_db):
 
 def test_backfill_assigns_in_approval_order_and_is_idempotent(fake_db):
     result = server._backfill_serial_numbers_firestore("ev1")
-    assert result == {"assigned": 3, "already_numbered": 2, "total_players": 5}
+    assert result == {
+        "assigned": 3,
+        "repaired": 0,
+        "already_numbered": 2,
+        "total_players": 5,
+    }
     players = fake_db.collection("players")._docs
     assert players["p3"]["serial_number"] == 103  # approved first
     assert players["p4"]["serial_number"] == 104  # approved second
@@ -176,7 +261,111 @@ def test_backfill_assigns_in_approval_order_and_is_idempotent(fake_db):
     assert players["p2"]["serial_number"] == 102  # untouched
 
     again = server._backfill_serial_numbers_firestore("ev1")
-    assert again == {"assigned": 0, "already_numbered": 5, "total_players": 5}
+    assert again == {
+        "assigned": 0,
+        "repaired": 0,
+        "already_numbered": 5,
+        "total_players": 5,
+    }
+
+
+def test_backfill_repairs_duplicate_serials_and_leaves_unique_ones(fake_db):
+    # p1 and p2 share serial 102; p1 was approved first so it keeps
+    # the number, p2 is renumbered after the highest serial (105).
+    # p5 is unnumbered and approved after p2, so it follows p2.
+    players = fake_db.collection("players")._docs
+    players["p1"]["serial_number"] = 102
+    players["p2"]["serial_number"] = 102
+    players["p3"]["serial_number"] = 103
+    players["p4"]["serial_number"] = 104
+    regs = fake_db.collection("player_registrations")._docs
+    regs["r1"] = {
+        "id": "r1",
+        "event_id": "ev1",
+        "status": "approved",
+        "player_id": "p1",
+        "approved_at": "2026-11-19T10:00:00+00:00",
+    }
+    regs["r2"] = {
+        "id": "r2",
+        "event_id": "ev1",
+        "status": "approved",
+        "player_id": "p2",
+        "approved_at": "2026-11-20T10:00:00+00:00",
+    }
+    # p5 has no registration: sorts last.
+    result = server._backfill_serial_numbers_firestore("ev1")
+    assert result == {
+        "assigned": 2,
+        "repaired": 1,
+        "already_numbered": 3,
+        "total_players": 5,
+    }
+    assert players["p1"]["serial_number"] == 102  # first approved: keeps it
+    assert players["p2"]["serial_number"] == 105  # duplicate: renumbered
+    assert players["p5"]["serial_number"] == 106  # unnumbered: after p2
+    assert players["p3"]["serial_number"] == 103  # untouched
+    assert players["p4"]["serial_number"] == 104  # untouched
+    assert (
+        fake_db.collection("events")._docs["ev1"]["last_serial_number"] == 106
+    )
+
+    # Re-running finds nothing to do.
+    again = server._backfill_serial_numbers_firestore("ev1")
+    assert again == {
+        "assigned": 0,
+        "repaired": 0,
+        "already_numbered": 5,
+        "total_players": 5,
+    }
+
+
+def test_allocate_serials_are_distinct_and_sequential_under_parallel_calls(
+    fake_db,
+):
+    # The bug: parallel bulk approvals all read the same max and got the
+    # same serial. The transactional counter must serialize them.
+    results = []
+    errors = []
+
+    def _alloc():
+        try:
+            results.append(server._allocate_serial_firestore("ev1"))
+        except Exception as e:  # noqa: BLE001 - surfaced below
+            errors.append(e)
+
+    threads = [threading.Thread(target=_alloc) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert sorted(results) == [103, 104, 105, 106, 107, 108, 109, 110]
+    assert (
+        fake_db.collection("events")._docs["ev1"]["last_serial_number"] == 110
+    )
+
+
+def test_allocate_seeds_counter_from_highest_serial(fake_db):
+    # No counter yet on the event: the first allocation seeds from the
+    # highest serial already assigned (102) and continues from there.
+    assert server._allocate_serial_firestore("ev1") == 103
+    assert server._allocate_serial_firestore("ev1") == 104
+    assert (
+        fake_db.collection("events")._docs["ev1"]["last_serial_number"] == 104
+    )
+
+
+def test_allocate_never_goes_below_starting_number(fake_db):
+    fake_db.collection("events")._docs["ev1"]["serial_starting_number"] = 500
+    assert server._allocate_serial_firestore("ev1") == 500
+
+
+def test_reserve_block_assigns_sequential_numbers(fake_db):
+    first = server._alloc_serials_firestore("ev1", 3)
+    assert first == 103
+    assert server._allocate_serial_firestore("ev1") == 106
 
 
 def test_backfill_missing_event_raises(fake_db):
