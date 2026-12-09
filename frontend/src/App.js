@@ -10,6 +10,7 @@ import ResetPasswordPage from '@/pages/ResetPasswordPage';
 import SuperAdminDashboard from '@/pages/SuperAdminDashboard';
 import TeamDashboard from '@/pages/TeamDashboard';
 import AuctionDisplay from '@/pages/AuctionDisplay';
+import StreamOverlay from '@/pages/StreamOverlay';
 import EventManagement from '@/pages/EventManagement';
 import CategoryManagement from '@/pages/CategoryManagement';
 import TeamManagement from '@/pages/TeamManagement';
@@ -183,6 +184,7 @@ function App() {
             <Route path="/contact-legacy" element={<ContactPage />} />
             <Route path="/promote-to-admin" element={<PromoteToAdmin />} />
             <Route path="/display/:eventId" element={<AuctionDisplay />} />
+            <Route path="/overlay/:eventId" element={<StreamOverlay />} />
             <Route path="/auctions/:eventId/register" element={<PublicPlayerRegistration />} />
 
             {/* Public Team Statistics - No authentication required */}
