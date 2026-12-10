@@ -28,6 +28,7 @@ import BoardPlayerView from '@/components/broadcast/BoardPlayerView';
 import TeamOverview from '@/components/broadcast/TeamOverview';
 import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
 import { mergeServerState } from '@/lib/auctionStateOptimistic';
+import { fallbackSoldFlash } from '@/lib/broadcastFlash';
 import { getBoardTheme } from '@/lib/boardThemes';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -148,20 +149,14 @@ const AuctionDisplay = () => {
 
     if (!state.current_player_id) {
       if (prevPlayerRef.current && !lr) {
-        const p = prevPlayerRef.current;
-        if (p.status === 'sold' || prevBidRef.current?.team) {
-          setSoldFlash({
-            type: 'sold',
-            playerName: p.name,
-            teamName: prevBidRef.current?.team || p.sold_to_team_name,
-            teamId: p.sold_to_team_id ?? null,
-            teamLogoUrl: null,
-            price: prevBidRef.current?.bid || p.sold_price,
-            photoUrl: convertGoogleDriveUrl(p.photo_url),
-            key: String(Date.now()),
-            playerNumber: state.player_number ?? null,
-          });
-        }
+        // Fallback flash only when the player record itself says sold;
+        // a bid alone must not flash SOLD (unsold-with-bids).
+        const flash = fallbackSoldFlash(
+          prevPlayerRef.current,
+          prevBidRef.current,
+          state.player_number ?? null,
+        );
+        if (flash) setSoldFlash(flash);
       }
       setCurrentPlayer(null);
     }
