@@ -7,12 +7,14 @@ import { getSharpPhotoUrl } from '@/utils/imageUtils';
  *
  * Geometry is fixed for a 1920x1080 canvas: the band sits inside the
  * title-safe area (96px left/right, 54px bottom) and occupies roughly
- * the bottom 22% of the frame. Left: serial + role/category pills,
- * player name, opening price. Centre: player photo in a glowing
- * frame. Right: current bid (large) + leading team, or AWAITING FIRST
- * BID before any bid, or the SOLD / UNSOLD flash when `result` is a
- * fresh last_result. Renders null when there is no player and no
- * result — the OBS browser source then composites nothing at all.
+ * the bottom 14% of the frame. The player photo is taller than the
+ * band (220px vs 150px) and pops out above it, its bottom edge flush
+ * with the band's bottom edge. Left: serial + role/category pills,
+ * player name, opening price. Right: current bid (large) + leading
+ * team, or AWAITING FIRST BID before any bid, or the SOLD / UNSOLD
+ * flash when `result` is a fresh last_result. Renders null when there
+ * is no player and no result — the OBS browser source then composites
+ * nothing at all.
  *
  * Only transform / opacity are animated (GPU-composited), so the band
  * stays sharp after YouTube re-encodes it.
@@ -31,11 +33,11 @@ const BAND_STYLE = {
   left: 96,
   right: 96,
   bottom: 54,
-  height: 240,
+  height: 150,
   display: 'flex',
-  alignItems: 'stretch',
+  alignItems: 'flex-end',
   gap: 32,
-  padding: '24px 40px',
+  padding: '16px 40px',
   borderRadius: 16,
   background: 'linear-gradient(90deg, rgba(8,6,9,0.94) 0%, rgba(26,12,18,0.94) 100%)',
   borderTop: '4px solid #d4a017',
@@ -47,8 +49,10 @@ const BAND_STYLE = {
 
 const PHOTO_STYLE = {
   width: 176,
-  height: 192,
+  height: 220,
   flexShrink: 0,
+  alignSelf: 'flex-end',
+  marginBottom: -16,
   objectFit: 'cover',
   borderRadius: 12,
   border: '3px solid #d4a017',
@@ -87,17 +91,17 @@ const StreamOverlayCard = ({
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'center',
-            gap: 10,
+            gap: 8,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             {serial && (
               <span
                 style={{
-                  padding: '4px 14px',
+                  padding: '3px 12px',
                   borderRadius: 999,
                   border: '2px solid #d4a017',
-                  fontSize: 20,
+                  fontSize: 16,
                   fontWeight: 800,
                   letterSpacing: '0.08em',
                   color: '#f5c542',
@@ -109,10 +113,10 @@ const StreamOverlayCard = ({
             {player?.position && (
               <span
                 style={{
-                  padding: '4px 14px',
+                  padding: '3px 12px',
                   borderRadius: 999,
                   background: '#b01020',
-                  fontSize: 20,
+                  fontSize: 16,
                   fontWeight: 800,
                   letterSpacing: '0.08em',
                   textTransform: 'uppercase',
@@ -124,10 +128,10 @@ const StreamOverlayCard = ({
             {categoryName && categoryName !== '—' && (
               <span
                 style={{
-                  padding: '4px 14px',
+                  padding: '3px 12px',
                   borderRadius: 999,
                   border: '2px solid rgba(255,255,255,0.45)',
-                  fontSize: 20,
+                  fontSize: 16,
                   fontWeight: 700,
                   letterSpacing: '0.08em',
                   textTransform: 'uppercase',
@@ -140,7 +144,7 @@ const StreamOverlayCard = ({
           </div>
           <div
             style={{
-              fontSize: 62,
+              fontSize: 44,
               lineHeight: 1.05,
               fontWeight: 800,
               textTransform: 'uppercase',
@@ -155,7 +159,7 @@ const StreamOverlayCard = ({
           {openingPrice && (
             <div
               style={{
-                fontSize: 22,
+                fontSize: 17,
                 fontWeight: 700,
                 letterSpacing: '0.12em',
                 color: 'rgba(255,255,255,0.65)',
@@ -201,14 +205,14 @@ const StreamOverlayCard = ({
             justifyContent: 'center',
             alignItems: 'flex-end',
             textAlign: 'right',
-            gap: 8,
+            gap: 6,
           }}
         >
           {result ? (
             <>
               <div
                 style={{
-                  fontSize: 72,
+                  fontSize: 52,
                   lineHeight: 1,
                   fontWeight: 800,
                   letterSpacing: '0.02em',
@@ -218,14 +222,14 @@ const StreamOverlayCard = ({
                 {isSold ? 'SOLD' : 'UNSOLD'}
               </div>
               {isSold && resultPrice && (
-                <div style={{ fontSize: 40, fontWeight: 800, color: '#f5c542' }}>
+                <div style={{ fontSize: 30, fontWeight: 800, color: '#f5c542' }}>
                   {resultPrice}
                 </div>
               )}
               {isSold && result?.teamName && (
                 <div
                   style={{
-                    fontSize: 26,
+                    fontSize: 20,
                     fontWeight: 700,
                     textTransform: 'uppercase',
                     color: 'rgba(255,255,255,0.85)',
@@ -239,7 +243,7 @@ const StreamOverlayCard = ({
             <>
               <div
                 style={{
-                  fontSize: 20,
+                  fontSize: 16,
                   fontWeight: 700,
                   letterSpacing: '0.14em',
                   color: 'rgba(255,255,255,0.65)',
@@ -248,7 +252,7 @@ const StreamOverlayCard = ({
               >
                 Current bid
               </div>
-              <div style={{ fontSize: 72, lineHeight: 1, fontWeight: 800, color: '#f5c542' }}>
+              <div style={{ fontSize: 52, lineHeight: 1, fontWeight: 800, color: '#f5c542' }}>
                 {bidPrice}
               </div>
               {leadingTeam?.name && (
@@ -257,7 +261,7 @@ const StreamOverlayCard = ({
                     display: 'flex',
                     alignItems: 'center',
                     gap: 12,
-                    fontSize: 26,
+                    fontSize: 20,
                     fontWeight: 700,
                     textTransform: 'uppercase',
                   }}
@@ -266,7 +270,7 @@ const StreamOverlayCard = ({
                     <img
                       src={leadingTeam.logoUrl}
                       alt=""
-                      style={{ width: 40, height: 40, objectFit: 'contain' }}
+                      style={{ width: 32, height: 32, objectFit: 'contain' }}
                     />
                   )}
                   <span>{leadingTeam.name}</span>
@@ -277,7 +281,7 @@ const StreamOverlayCard = ({
             <>
               <div
                 style={{
-                  fontSize: 20,
+                  fontSize: 16,
                   fontWeight: 700,
                   letterSpacing: '0.14em',
                   color: 'rgba(255,255,255,0.65)',
@@ -287,13 +291,13 @@ const StreamOverlayCard = ({
                 Opening price
               </div>
               {openingPrice && (
-                <div style={{ fontSize: 72, lineHeight: 1, fontWeight: 800, color: '#f5c542' }}>
+                <div style={{ fontSize: 52, lineHeight: 1, fontWeight: 800, color: '#f5c542' }}>
                   {openingPrice}
                 </div>
               )}
               <div
                 style={{
-                  fontSize: 24,
+                  fontSize: 20,
                   fontWeight: 700,
                   letterSpacing: '0.12em',
                   textTransform: 'uppercase',
