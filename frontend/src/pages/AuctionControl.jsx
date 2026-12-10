@@ -45,7 +45,6 @@ import {
 } from '@/components/ui/select';
 import { reauctionPlayers } from '@/lib/reauction';
 import { nextBidAmount, normalizeTiers } from '@/lib/bidIncrements';
-import { safeBidBlockMessage } from '@/lib/safeBid';
 import { useAuctionStateListener } from '@/lib/useAuctionStateListener';
 import {
   applyBidToState,
@@ -251,9 +250,6 @@ const AuctionControl = () => {
   const [selectedPlayerId, setSelectedPlayerId] = useState('');
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [salePrice, setSalePrice] = useState('');
-  // Max safe bid for the selected team + on-block player's category
-  // (null = not loaded / unavailable; never blocks on its own).
-  const [safeBid, setSafeBid] = useState(null);
   // Manual edit of the latest bid amount (issue #94): null when not editing.
   const [editAmount, setEditAmount] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -647,35 +643,6 @@ const AuctionControl = () => {
     [categories]
   );
 
-  // Max safe bid for the selected team + on-block player's category, so
-  // Confirm sale can block before the request is sent (the backend
-  // enforces the same rule in sell_player_directly). A failed fetch
-  // leaves safeBid null and never blocks the sale.
-  useEffect(() => {
-    if (!selectedTeamId || !currentPlayer) {
-      setSafeBid(null);
-      return;
-    }
-    let cancelled = false;
-    setSafeBid(null);
-    axios
-      .get(
-        `${API}/teams/${selectedTeamId}/max-safe-bid/${eventId}?player_category=${encodeURIComponent(
-          categoryName(currentPlayer.category_id) || ''
-        )}`,
-        { headers: authHeaders() }
-      )
-      .then(({ data }) => {
-        if (!cancelled) setSafeBid(data);
-      })
-      .catch(() => {
-        if (!cancelled) setSafeBid(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedTeamId, currentPlayer?.id, currentPlayer?.category_id, eventId, authHeaders, categoryName]);
-
   const recentBids = useMemo(() => {
     const h = auctionState?.bid_history;
     if (!Array.isArray(h)) return [];
@@ -702,14 +669,6 @@ const AuctionControl = () => {
       return null;
     }
   }, [auctionState?.current_bid, currentPlayer, incrementTiers]);
-
-  // True when the entered sale price exceeds the selected team's max
-  // safe bid — drives the inline warning and the Confirm-sale block.
-  const safeBidExceeded = useMemo(() => {
-    if (!safeBid || !salePrice) return false;
-    const price = parseInt(salePrice, 10);
-    return !Number.isNaN(price) && price > safeBid.max_safe_bid;
-  }, [safeBid, salePrice]);
 
   const meta = statusMeta(auctionState?.status);
 
@@ -1161,13 +1120,6 @@ const AuctionControl = () => {
       }
       const soldPlayerSnap = { ...currentPlayer };
       const teamName = teams.find((t) => t.id === selectedTeamId)?.name || 'Team';
-      // Block sales above the team's max safe bid (the backend enforces
-      // the same rule); the toast names the figures.
-      const safeBidMessage = safeBidBlockMessage(price, teamName, safeBid);
-      if (safeBidMessage) {
-        toast.error(safeBidMessage);
-        return;
-      }
       await axios.post(
         `${API}/players/${currentPlayer.id}/sell?team_id=${selectedTeamId}&price=${price}&event_id=${eventId}`,
         {},
@@ -1569,24 +1521,6 @@ const AuctionControl = () => {
                           </Select>
                         </div>
                       </div>
-
-                      {selectedTeamId && safeBid && (
-                        <p
-                          className={
-                            safeBidExceeded
-                              ? 'text-[12px] font-medium text-amber-300'
-                              : 'text-[12px] text-white/45'
-                          }
-                        >
-                          Max safe bid for{' '}
-                          {teams.find((t) => t.id === selectedTeamId)?.name || 'Team'}:{' '}
-                          {money(safeBid.max_safe_bid)}
-                          {safeBid.base_price_obligations
-                            ? ` — ${money(safeBid.base_price_obligations)} kept for base-price obligations`
-                            : ''}
-                          {safeBidExceeded ? ' — sale price exceeds it' : ''}
-                        </p>
-                      )}
 
                       <div className="flex flex-wrap gap-2 pt-1">
                         <Button
