@@ -13,6 +13,8 @@ import { Plus, Users, DollarSign, Edit, Eye, RefreshCw, Share2, Copy, ExternalLi
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import ImageUpload from '@/components/ImageUpload';
+import TeamPurseRows from '@/components/TeamPurseRows';
+import { buildSafeBidMap } from '@/lib/teamSafeBid';
 import { generateTeamRosterPDF } from '@/utils/pdfGenerator';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -30,6 +32,7 @@ const TeamManagement = () => {
   const [teamPlayers, setTeamPlayers] = useState([]);
   const [loadingPlayers, setLoadingPlayers] = useState(false);
   const [categories, setCategories] = useState([]);
+  const [safeBids, setSafeBids] = useState({});
   const [shareDialog, setShareDialog] = useState({ open: false, team: null, link: null, generating: false });
   const [formData, setFormData] = useState({
     name: '',
@@ -46,6 +49,7 @@ const TeamManagement = () => {
     fetchTeams();
     fetchAvailableAdmins();
     fetchCategories();
+    fetchSafeBids();
   }, [eventId]);
 
   const fetchEvent = async () => {
@@ -83,6 +87,19 @@ const TeamManagement = () => {
       setCategories(response.data);
     } catch (error) {
       console.error('Failed to load categories:', error);
+    }
+  };
+
+  // Max safe bid per team, from the one-call summary endpoint. Only
+  // figures computed from real category data are kept (see
+  // lib/teamSafeBid) — when the backend saw no categories, or the call
+  // fails, the card shows an em-dash instead of a guessed number.
+  const fetchSafeBids = async () => {
+    try {
+      const response = await axios.get(`${API}/auctions/${eventId}/teams-safe-bid-summary`);
+      setSafeBids(buildSafeBidMap(response.data));
+    } catch (error) {
+      console.error('Failed to load safe bids:', error);
     }
   };
 
@@ -665,26 +682,7 @@ const TeamManagement = () => {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <div className="flex justify-between text-sm">
-                    <span className="text-white/60">Total Budget</span>
-                    <span className="text-white font-semibold">{formatCurrency(team.budget)}</span>
-                  </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-white/60">Spent</span>
-                    <span className="text-red-400 font-semibold">{formatCurrency(team.spent)}</span>
-                  </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-white/60">Remaining</span>
-                    <span className="text-green-400 font-semibold">{formatCurrency(team.remaining)}</span>
-                  </div>
-                  <div className="h-2 bg-white/20 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-red-500 to-amber-500"
-                      style={{ width: `${(team.spent / team.budget) * 100}%` }}
-                    />
-                  </div>
-                </div>
+                <TeamPurseRows team={team} safeBid={safeBids[team.id] ?? null} />
                 <div className="space-y-1 pt-2 border-t border-white/10">
                   <div className="flex justify-between items-center">
                     <span className="text-white/60 text-sm">Players: {team.players_count}/{team.max_squad_size}</span>
