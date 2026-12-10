@@ -50,6 +50,11 @@ class _Query:
     def __init__(self, docs):
         self._docs = docs
 
+    def where(self, field, _op, value):
+        # Chained filters, as the safe-bid query uses
+        # .where('sold_to_team_id', '==', ...).where('status', '==', 'sold').
+        return _Query([d for d in self._docs if d.to_dict().get(field) == value])
+
     def stream(self):
         return iter(self._docs)
 

@@ -5092,6 +5092,140 @@ async def get_team_budget_analysis(team_id: str, event_id: str):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+def _compute_max_safe_bid(remaining_budget, categories, team_players, player_category=None):
+    """Maximum a team can safely bid while keeping base-price obligations.
+
+    The single implementation of the max-safe-bid formula, shared by the
+    GET /teams/{id}/max-safe-bid/{event} endpoint and the sale block in
+    sell_player_directly: remaining budget minus base-price obligations
+    for unfilled squad slots. Returns the same details dict the endpoint
+    returns, or None when the base-price calculator cannot be imported
+    (callers fall back — a sale must never be blocked on a calculation
+    failure).
+    """
+    try:
+        from utils.base_price_calculator import (
+            calculate_base_price_requirements,
+            get_category_player_count,
+        )
+    except ImportError as e:
+        logger.error(f"Failed to import base_price_calculator: {e}")
+        return None
+
+    player_count_by_category = get_category_player_count(team_players, categories)
+    base_price_reqs = calculate_base_price_requirements(categories, player_count_by_category)
+
+    # Calculate maximum safe bid
+    total_obligations = base_price_reqs['total_base_price_obligation']
+
+    # If bidding on a specific category, adjust obligations
+    adjusted_obligations = total_obligations
+    if player_category:
+        # Find the category and reduce obligation by its base price (since we're buying one)
+        for cat in categories:
+            if cat.name.lower() == player_category.lower():
+                if player_category.lower() in base_price_reqs['category_obligations']:
+                    remaining_needed = base_price_reqs['category_obligations'][player_category.lower()]['remaining_needed']
+                    if remaining_needed > 0:
+                        # Reduce obligation by one player's base price for this category
+                        adjusted_obligations -= cat.base_price
+                break
+
+    # Maximum safe bid = remaining budget - adjusted obligations
+    max_safe_bid = max(0, remaining_budget - adjusted_obligations)
+
+    # Add some buffer to ensure safety (e.g., keep at least 10% buffer)
+    buffer_amount = max(10000, int(adjusted_obligations * 0.1))  # 10% buffer or 10k, whichever is higher
+    max_safe_bid_with_buffer = max(0, max_safe_bid - buffer_amount)
+
+    return {
+        'max_safe_bid': max_safe_bid,
+        'max_safe_bid_with_buffer': max_safe_bid_with_buffer,
+        'remaining_budget': remaining_budget,
+        'base_price_obligations': adjusted_obligations,
+        'buffer_amount': buffer_amount,
+        'can_bid_safely': max_safe_bid > 0,
+        'category_obligations': base_price_reqs['category_obligations'],
+        'recommendation': {
+            'suggested_max_bid': max_safe_bid_with_buffer,
+            'message': f"Suggested maximum bid: ₹{max_safe_bid_with_buffer:,} (includes safety buffer)"
+        }
+    }
+
+
+def _fetch_max_safe_bid(team_id, event_id, player_category_id=None):
+    """Max safe bid for a sale, on either backend.
+
+    Same fetch + formula as GET /teams/{id}/max-safe-bid/{event}; the
+    player's category is resolved to its name from its id. Returns the
+    details dict, or None when the calculation cannot be performed —
+    callers must fail OPEN on None so a calculation failure never halts
+    a live auction.
+    """
+    try:
+        if _USE_POSTGRES and _pg:
+            team_data = _pg.get_team(team_id)
+            if not team_data:
+                return None
+            categories = []
+            for cat_data in _pg.list_categories(event_id):
+                if 'base_price' not in cat_data or cat_data['base_price'] is None:
+                    cat_data['base_price'] = cat_data.get('base_price_min', 50000)
+                cat_data.pop('base_price_min', None)
+                cat_data.pop('base_price_max', None)
+                categories.append(Category(**cat_data))
+            team_players = _pg.list_players_for_team(team_id)
+            remaining = team_data['remaining']
+        elif not db:
+            return None
+        else:
+            team_doc = db.collection('teams').document(team_id).get()
+            if not team_doc.exists:
+                return None
+            team_data = team_doc.to_dict()
+            categories_docs = db.collection('categories').where('event_id', '==', event_id).stream()
+            categories = []
+            for cat in categories_docs:
+                cat_data = cat.to_dict()
+                # Handle transition from old model to new model
+                if 'base_price' not in cat_data:
+                    cat_data['base_price'] = cat_data.get('base_price_min', 50000)
+                cat_data.pop('base_price_min', None)
+                cat_data.pop('base_price_max', None)
+                categories.append(Category(**cat_data))
+            team_players_docs = db.collection('players').where('sold_to_team_id', '==', team_id).where('status', '==', 'sold').stream()
+            team_players = [doc.to_dict() for doc in team_players_docs]
+            remaining = team_data['remaining']
+        player_category = None
+        if player_category_id:
+            for cat in categories:
+                if cat.id == player_category_id:
+                    player_category = cat.name
+                    break
+        return _compute_max_safe_bid(remaining, categories, team_players, player_category)
+    except Exception as e:
+        logger.warning(f"Max safe bid unavailable for team {team_id} in event {event_id}: {e}")
+        return None
+
+
+def _block_sale_above_safe_bid(price, team_name, safe_bid):
+    """Raise 400 when a sale price exceeds the team's max safe bid.
+
+    safe_bid None means the calculation was unavailable — fail open and
+    let the sale proceed.
+    """
+    if safe_bid is None or price <= safe_bid['max_safe_bid']:
+        return
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"Sale blocked: ₹{price:,} exceeds {team_name}'s max safe bid of "
+            f"₹{safe_bid['max_safe_bid']:,} — the team must keep "
+            f"₹{safe_bid['base_price_obligations']:,} for base-price obligations"
+        ),
+    )
+
+
 @api_router.get("/teams/{team_id}/max-safe-bid/{event_id}")
 async def get_max_safe_bid_amount(team_id: str, event_id: str, player_category: str = None):
     """Calculate maximum amount a team can safely bid while maintaining base price obligations"""
@@ -5134,14 +5268,11 @@ async def get_max_safe_bid_amount(team_id: str, event_id: str, player_category: 
             team_players_docs = db.collection('players').where('sold_to_team_id', '==', team_id).where('status', '==', 'sold').stream()
             team_players = [doc.to_dict() for doc in team_players_docs]
         
-        # Calculate base price analysis
-        try:
-            from utils.base_price_calculator import (
-                calculate_base_price_requirements, 
-                get_category_player_count
-            )
-        except ImportError as e:
-            logger.error(f"Failed to import base_price_calculator: {e}")
+        details = _compute_max_safe_bid(
+            team_data['remaining'], categories, team_players, player_category
+        )
+        if details is None:
+            # Base price calculations not available — same fallback as before.
             return {
                 'max_safe_bid': team_data['remaining'],
                 'remaining_budget': team_data['remaining'],
@@ -5149,48 +5280,8 @@ async def get_max_safe_bid_amount(team_id: str, event_id: str, player_category: 
                 'can_bid_safely': team_data['remaining'] > 0,
                 'warning': "Base price calculations not available"
             }
-        
-        player_count_by_category = get_category_player_count(team_players, categories)
-        base_price_reqs = calculate_base_price_requirements(categories, player_count_by_category)
-        
-        # Calculate maximum safe bid
-        remaining_budget = team_data['remaining']
-        total_obligations = base_price_reqs['total_base_price_obligation']
-        
-        # If bidding on a specific category, adjust obligations
-        adjusted_obligations = total_obligations
-        if player_category:
-            # Find the category and reduce obligation by its base price (since we're buying one)
-            for cat in categories:
-                if cat.name.lower() == player_category.lower():
-                    if player_category.lower() in base_price_reqs['category_obligations']:
-                        remaining_needed = base_price_reqs['category_obligations'][player_category.lower()]['remaining_needed']
-                        if remaining_needed > 0:
-                            # Reduce obligation by one player's base price for this category
-                            adjusted_obligations -= cat.base_price
-                    break
-        
-        # Maximum safe bid = remaining budget - adjusted obligations
-        max_safe_bid = max(0, remaining_budget - adjusted_obligations)
-        
-        # Add some buffer to ensure safety (e.g., keep at least 10% buffer)
-        buffer_amount = max(10000, int(adjusted_obligations * 0.1))  # 10% buffer or 10k, whichever is higher
-        max_safe_bid_with_buffer = max(0, max_safe_bid - buffer_amount)
-        
-        return {
-            'max_safe_bid': max_safe_bid,
-            'max_safe_bid_with_buffer': max_safe_bid_with_buffer,
-            'remaining_budget': remaining_budget,
-            'base_price_obligations': adjusted_obligations,
-            'buffer_amount': buffer_amount,
-            'can_bid_safely': max_safe_bid > 0,
-            'category_obligations': base_price_reqs['category_obligations'],
-            'recommendation': {
-                'suggested_max_bid': max_safe_bid_with_buffer,
-                'message': f"Suggested maximum bid: ₹{max_safe_bid_with_buffer:,} (includes safety buffer)"
-            }
-        }
-        
+        return details
+
     except Exception as e:
         logger.error(f"Error calculating max safe bid: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -6050,6 +6141,18 @@ async def sell_player_directly(
             )
 
         if _USE_POSTGRES and _pg:
+            # Block sales above the team's max safe bid (same rule as the
+            # Firestore branch below). A missing player leaves the check
+            # to sell_player_atomic, which raises its own error.
+            _pg_player = _pg.get_player(player_id)
+            _block_sale_above_safe_bid(
+                price,
+                (_pg.get_team(team_id) or {}).get('name') or 'Team',
+                _fetch_max_safe_bid(
+                    team_id, event_id,
+                    _pg_player.get('category_id') if _pg_player else None,
+                ),
+            )
             try:
                 result = _pg.sell_player_atomic(
                     player_id=player_id,
@@ -6092,7 +6195,17 @@ async def sell_player_directly(
         # Check if team has enough budget
         if team_data.get('remaining', 0) < price:
             raise HTTPException(status_code=400, detail="Team has insufficient budget")
-        
+
+        # Block sales above the team's max safe bid: the price must leave
+        # enough to cover base-price obligations for unfilled squad slots.
+        # A failed calculation fails open (returns None) — it never halts
+        # a live sale.
+        _block_sale_above_safe_bid(
+            price,
+            team_data.get('name') or 'Team',
+            _fetch_max_safe_bid(team_id, event_id, player_data.get('category_id')),
+        )
+
         # Update player status
         db.collection('players').document(player_id).update({
             'status': PlayerStatus.SOLD.value,
