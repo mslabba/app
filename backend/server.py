@@ -5092,6 +5092,80 @@ async def get_team_budget_analysis(team_id: str, event_id: str):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+def _resolve_category(categories, player_category):
+    """Find a category by id or case-insensitive name.
+
+    Callers pass the on-block player's category; the frontend sends the
+    category name, other callers may send the id. Returns the Category
+    or None when it cannot be resolved.
+    """
+    if not player_category:
+        return None
+    needle = str(player_category).strip().lower()
+    for cat in categories:
+        if str(getattr(cat, "id", "")).lower() == needle:
+            return cat
+        if cat.name.lower() == needle:
+            return cat
+    return None
+
+
+def _adjusted_obligations_for_category(categories, base_price_reqs, player_category):
+    """Base-price obligations after buying one player of the given category.
+
+    Buying a player that fills a still-needed minimum slot in that
+    category drops one base price off the reserve. The obligations map
+    is keyed by category ID, so the lookup must use the resolved
+    category's id — looking the category NAME up in it (the old code)
+    never matched, so the adjustment silently never applied.
+    """
+    total = base_price_reqs.get("total_base_price_obligation") or 0
+    cat = _resolve_category(categories, player_category)
+    if cat is None:
+        return total
+    entry = (base_price_reqs.get("category_obligations") or {}).get(cat.id)
+    if entry and (entry.get("remaining_needed") or 0) > 0:
+        return total - cat.base_price
+    return total
+
+
+def _category_limit_status(categories, player_count_by_category, player_category):
+    """Would-be category-max state for buying one more player of a category.
+
+    Returns None when the category cannot be resolved. Otherwise the
+    category's min/max, how many the team already holds, and whether
+    the team is already at the maximum. This is a warning, never a
+    block — the operator may still proceed.
+    """
+    cat = _resolve_category(categories, player_category)
+    if cat is None:
+        return None
+    current = (player_count_by_category or {}).get(cat.id, 0)
+    return {
+        "category_id": cat.id,
+        "category_name": cat.name,
+        "min_players": cat.min_players,
+        "max_players": cat.max_players,
+        "current_count": current,
+        "remaining_slots": max(0, cat.max_players - current),
+        "at_max": current >= cat.max_players,
+    }
+
+
+def _category_summary(categories):
+    """Small category descriptors for the safe-bid summary response."""
+    return [
+        {
+            "id": cat.id,
+            "name": cat.name,
+            "min_players": cat.min_players,
+            "max_players": cat.max_players,
+            "base_price": cat.base_price,
+        }
+        for cat in categories
+    ]
+
+
 @api_router.get("/teams/{team_id}/max-safe-bid/{event_id}")
 async def get_max_safe_bid_amount(team_id: str, event_id: str, player_category: str = None):
     """Calculate maximum amount a team can safely bid while maintaining base price obligations"""
@@ -5157,18 +5231,12 @@ async def get_max_safe_bid_amount(team_id: str, event_id: str, player_category: 
         remaining_budget = team_data['remaining']
         total_obligations = base_price_reqs['total_base_price_obligation']
         
-        # If bidding on a specific category, adjust obligations
-        adjusted_obligations = total_obligations
-        if player_category:
-            # Find the category and reduce obligation by its base price (since we're buying one)
-            for cat in categories:
-                if cat.name.lower() == player_category.lower():
-                    if player_category.lower() in base_price_reqs['category_obligations']:
-                        remaining_needed = base_price_reqs['category_obligations'][player_category.lower()]['remaining_needed']
-                        if remaining_needed > 0:
-                            # Reduce obligation by one player's base price for this category
-                            adjusted_obligations -= cat.base_price
-                    break
+        # If bidding on a specific category, adjust obligations: buying a
+        # player that fills a still-needed minimum slot in that category
+        # drops one base price off the reserve.
+        adjusted_obligations = _adjusted_obligations_for_category(
+            categories, base_price_reqs, player_category
+        )
         
         # Maximum safe bid = remaining budget - adjusted obligations
         max_safe_bid = max(0, remaining_budget - adjusted_obligations)
@@ -5185,6 +5253,9 @@ async def get_max_safe_bid_amount(team_id: str, event_id: str, player_category: 
             'buffer_amount': buffer_amount,
             'can_bid_safely': max_safe_bid > 0,
             'category_obligations': base_price_reqs['category_obligations'],
+            'category_limit': _category_limit_status(
+                categories, player_count_by_category, player_category
+            ),
             'recommendation': {
                 'suggested_max_bid': max_safe_bid_with_buffer,
                 'message': f"Suggested maximum bid: ₹{max_safe_bid_with_buffer:,} (includes safety buffer)"
@@ -5223,15 +5294,9 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
                 base_price_reqs = calculate_base_price_requirements(categories, player_count_by_category)
                 remaining_budget = team_data.get('remaining') or 0
                 total_obligations = base_price_reqs.get('total_base_price_obligation') or 0
-                adjusted_obligations = total_obligations
-                if player_category:
-                    for cat in categories:
-                        if cat.name.lower() == player_category.lower():
-                            if player_category.lower() in base_price_reqs.get('category_obligations', {}):
-                                remaining_needed = base_price_reqs['category_obligations'][player_category.lower()].get('remaining_needed', 0)
-                                if remaining_needed > 0:
-                                    adjusted_obligations -= cat.base_price
-                            break
+                adjusted_obligations = _adjusted_obligations_for_category(
+                    categories, base_price_reqs, player_category
+                )
                 max_safe_bid = max(0, remaining_budget - adjusted_obligations)
                 # Match Firestore payload shape used by AuctionControl / AuctionDisplay
                 buffer_amount = max(10000, int(adjusted_obligations * 0.1)) if adjusted_obligations else 10000
@@ -5252,6 +5317,7 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
                     'buffer_amount': buffer_amount,
                     'can_bid_safely': max_safe_bid > 0,
                     'category_status': base_price_reqs.get('category_obligations', {}),
+                    'category_counts': player_count_by_category,
                     'risk_level': (
                         'low' if max_safe_bid_with_buffer > 100000
                         else 'medium' if max_safe_bid_with_buffer > 50000
@@ -5264,6 +5330,7 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
                 'event_id': event_id,
                 'player_category': player_category,
                 'total_teams': len(summary),
+                'categories': _category_summary(categories),
             }
 
         if not db:
@@ -5311,16 +5378,12 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
             remaining_budget = team_data.get('remaining', 0)
             total_obligations = base_price_reqs['total_base_price_obligation']
             
-            # If bidding on a specific category, adjust obligations
-            adjusted_obligations = total_obligations
-            if player_category:
-                for cat in categories:
-                    if cat.name.lower() == player_category.lower():
-                        if player_category.lower() in base_price_reqs['category_obligations']:
-                            remaining_needed = base_price_reqs['category_obligations'][player_category.lower()]['remaining_needed']
-                            if remaining_needed > 0:
-                                adjusted_obligations -= cat.base_price
-                        break
+            # If bidding on a specific category, adjust obligations: buying
+            # a player that fills a still-needed minimum slot in that
+            # category drops one base price off the reserve.
+            adjusted_obligations = _adjusted_obligations_for_category(
+                categories, base_price_reqs, player_category
+            )
             
             # Calculate safe bid amounts
             max_safe_bid = max(0, remaining_budget - adjusted_obligations)
@@ -5340,6 +5403,7 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
                 'buffer_amount': buffer_amount,
                 'can_bid_safely': max_safe_bid > 0,
                 'category_status': base_price_reqs['category_obligations'],
+                'category_counts': player_count_by_category,
                 'risk_level': 'low' if max_safe_bid_with_buffer > 100000 else 'medium' if max_safe_bid_with_buffer > 50000 else 'high'
             })
         
@@ -5351,6 +5415,7 @@ async def get_all_teams_safe_bid_summary(event_id: str, player_category: str = N
             'event_id': event_id,
             'player_category': player_category,
             'total_teams': len(teams_data),
+            'categories': _category_summary(categories),
             'timestamp': int(time.time())
         }
         

@@ -83,6 +83,10 @@ import SoldOverlay from '@/components/broadcast/SoldOverlay';
 import DisplayModeSwitch from '@/components/broadcast/DisplayModeSwitch';
 import { setDisplayMode } from '@/lib/displayMode';
 import PlayerSpinner from '@/components/PlayerSpinner';
+import TeamChip from '@/components/TeamChip';
+import SaleWarnings from '@/components/SaleWarnings';
+import { buildSafeBidMap } from '@/lib/teamSafeBid';
+import { teamCategoryLimit } from '@/lib/safeBidWarnings';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const POLL_MS = 8000;
@@ -157,42 +161,6 @@ const CountdownTimer = memo(function CountdownTimer({
   );
 });
 
-/** Compact team chip — tap to place the next operator bid (issue #94). */
-const TeamChip = memo(function TeamChip({ team, selected, disabled, onSelect }) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={() => onSelect(team.id)}
-      className={cn(
-        'flex min-w-0 flex-col items-center gap-1 rounded-xl border px-2 py-2 text-center transition',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400',
-        selected
-          ? 'border-red-400/60 bg-red-600/20 ring-1 ring-red-400/30'
-          : 'border-white/10 bg-white/5 hover:border-white/25 hover:bg-white/10',
-        disabled && 'cursor-not-allowed opacity-40'
-      )}
-    >
-      {team.logo_url ? (
-        <img
-          src={team.logo_url}
-          alt=""
-          className="h-8 w-8 rounded-full object-cover ring-1 ring-white/20"
-          loading="lazy"
-        />
-      ) : (
-        <div
-          className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
-          style={{ backgroundColor: team.color || '#e11d2e' }}
-        >
-          {(team.name || '?').charAt(0)}
-        </div>
-      )}
-      <span className="w-full truncate text-[11px] font-medium text-white/90">{team.name}</span>
-      <span className="text-[10px] text-emerald-300/90">{money(team.remaining)}</span>
-    </button>
-  );
-});
 
 function shallowAuctionEqual(a, b) {
   if (a === b) return true;
@@ -247,6 +215,12 @@ const AuctionControl = () => {
   const [teams, setTeams] = useState([]);
   const [categories, setCategories] = useState([]);
 
+  // Safe-bid data for the player on the block: the one-call summary
+  // for every team's tile, and the selected team's detail (with the
+  // category-max block) for the sale panel. Null = not loaded /
+  // unavailable; warnings never fire on their own.
+  const [safeBidSummary, setSafeBidSummary] = useState(null);
+  const [selectedTeamSafeBid, setSelectedTeamSafeBid] = useState(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState('');
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [salePrice, setSalePrice] = useState('');
@@ -425,6 +399,29 @@ const AuctionControl = () => {
     setTeams(Array.isArray(data) ? data : []);
   }, [eventId, authHeaders]);
 
+  // Safe-bid summary for the player on the block, one call for all
+  // teams. The player_category param credits the slot this purchase
+  // would fill, so each tile's safe bid is for this lot. A failed or
+  // empty response clears to null and every tile shows an em-dash.
+  const loadSafeBidSummary = useCallback(async (playerCategoryId) => {
+    if (!eventId || !tokenRef.current) return;
+    const category = playerCategoryId
+      ? categories.find((c) => c.id === playerCategoryId)?.name
+      : undefined;
+    try {
+      const { data } = await axios.get(
+        `${API}/auctions/${eventId}/teams-safe-bid-summary`,
+        {
+          headers: authHeaders(),
+          params: category ? { player_category: category } : {},
+        }
+      );
+      setSafeBidSummary(data && Array.isArray(data.teams) ? data : null);
+    } catch (err) {
+      setSafeBidSummary(null);
+    }
+  }, [eventId, authHeaders, categories]);
+
   // force:true — always refresh after an action (busy flag would otherwise skip)
   const refreshCore = useCallback(async ({ force = false } = {}) => {
     if (busyRef.current && !force) return;
@@ -590,6 +587,44 @@ const AuctionControl = () => {
     }
   }, [onBlockPlayerId, auctionState?.current_bid, currentPlayer?.base_price, defaultTimer]);
 
+  // Safe-bid summary follows the player on the block (per-team tiles).
+  useEffect(() => {
+    if (!currentPlayer) {
+      setSafeBidSummary(null);
+      return undefined;
+    }
+    loadSafeBidSummary(currentPlayer.category_id);
+    return undefined;
+  }, [onBlockPlayerId, currentPlayer?.category_id, loadSafeBidSummary]);
+
+  // Selected team's safe-bid detail (with the category-max block) for
+  // the sale panel. A failed fetch clears to null and never warns.
+  useEffect(() => {
+    if (!selectedTeamId || !currentPlayer) {
+      setSelectedTeamSafeBid(null);
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const category = categories.find((c) => c.id === currentPlayer.category_id)?.name;
+        const { data } = await axios.get(
+          `${API}/teams/${selectedTeamId}/max-safe-bid/${eventId}`,
+          {
+            headers: authHeaders(),
+            params: category ? { player_category: category } : {},
+          }
+        );
+        if (!cancelled) setSelectedTeamSafeBid(data);
+      } catch (err) {
+        if (!cancelled) setSelectedTeamSafeBid(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTeamId, onBlockPlayerId, currentPlayer?.category_id, eventId, authHeaders, categories]);
+
   // Publish the countdown (running / paused / reset) so the display board mirrors it.
   useEffect(() => {
     if (!eventId || bootLoading) return;
@@ -669,6 +704,28 @@ const AuctionControl = () => {
       return null;
     }
   }, [auctionState?.current_bid, currentPlayer, incrementTiers]);
+
+  // Per-team safe bids for the operator-bidding tiles, from the
+  // one-call summary. A missing entry (or one computed without
+  // category data) is null and renders an em-dash — the remaining
+  // purse is never presented as an obligations-adjusted safe bid.
+  const safeBidMap = useMemo(() => buildSafeBidMap(safeBidSummary), [safeBidSummary]);
+
+  // Category-max state for one team's tile, for the on-block player's
+  // category. Null when the summary has no data for it.
+  const tileCategoryLimit = useCallback(
+    (teamId) => {
+      if (!safeBidSummary || !currentPlayer?.category_id) return null;
+      const entry = (safeBidSummary.teams || []).find((t) => t.team_id === teamId);
+      if (!entry) return null;
+      return teamCategoryLimit(
+        entry.category_counts,
+        safeBidSummary.categories,
+        currentPlayer.category_id
+      );
+    },
+    [safeBidSummary, currentPlayer?.category_id]
+  );
 
   const meta = statusMeta(auctionState?.status);
 
@@ -1522,6 +1579,15 @@ const AuctionControl = () => {
                         </div>
                       </div>
 
+                      {selectedTeamId && (
+                        <SaleWarnings
+                          teamName={teams.find((t) => t.id === selectedTeamId)?.name}
+                          price={salePrice}
+                          safeBid={selectedTeamSafeBid}
+                          categoryLimit={selectedTeamSafeBid?.category_limit ?? null}
+                        />
+                      )}
+
                       <div className="flex flex-wrap gap-2 pt-1">
                         <Button
                           className="bg-amber-600 text-white hover:bg-amber-700"
@@ -1597,6 +1663,8 @@ const AuctionControl = () => {
                           nextBid == null || (team.remaining ?? 0) < nextBid
                         }
                         onSelect={placeRuleBid}
+                        safeBid={safeBidMap[team.id] ?? null}
+                        categoryLimit={tileCategoryLimit(team.id)}
                       />
                     ))}
                   </div>
