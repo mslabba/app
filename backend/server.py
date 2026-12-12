@@ -4893,6 +4893,44 @@ async def fix_current_players(event_id: str, current_user: dict = Depends(requir
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+def _firestore_last_result_sold(player_id, player_data, team_id, team_data, price):
+    """last_result snapshot for a sold lot on the Firestore backend.
+
+    Mirrors pg_repo._set_last_result exactly (same field names, same
+    ``at`` ISO timestamp): the LED board and the stream overlay drive
+    their 12-second SOLD/UNSOLD flash from ``state.last_result``.
+    The Firestore sale paths never wrote it, so the flash never fired
+    on the live backend.
+    """
+    team_data = team_data or {}
+    return {
+        "type": "sold",
+        "player_id": player_id,
+        "player_name": player_data.get("name"),
+        "photo_url": player_data.get("photo_url"),
+        "team_id": team_id,
+        "team_name": team_data.get("name"),
+        "team_logo_url": team_data.get("logo_url"),
+        "team_color": team_data.get("color"),
+        "price": price,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _firestore_last_result_unsold(player_id, player_data):
+    """last_result snapshot for an unsold lot (mirrors the Postgres shape)."""
+    return {
+        "type": "unsold",
+        "player_id": player_id,
+        "player_name": player_data.get("name"),
+        "photo_url": player_data.get("photo_url"),
+        "team_id": None,
+        "team_name": None,
+        "price": None,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def _enrich_last_result_serial(auction, player_lookup) -> None:
     """Stash the stored serial (issue #91) on last_result, so the public
     board's celebration frame — built from last_result, with no player
@@ -5869,40 +5907,63 @@ async def finalize_bid(player_id: str, event_id: str, current_user: dict = Depen
         state_data = state_doc.to_dict()
         
         if not state_data.get('current_team_id'):
-            # Mark as unsold
+            # Mark as unsold. Mirrors finalize_bid_atomic: clear the
+            # block and record last_result so the boards flash UNSOLD.
+            player_doc = db.collection('players').document(player_id).get()
+            player_data = player_doc.to_dict() if player_doc.exists else {}
             db.collection('players').document(player_id).update({
                 'status': PlayerStatus.UNSOLD.value
             })
+            db.collection('auction_state').document(auction_state_id).update({
+                'current_player_id': None,
+                'current_bid': None,
+                'current_team_id': None,
+                'current_team_name': None,
+                'bid_history': [],
+                'last_result': _firestore_last_result_unsold(player_id, player_data),
+            })
             return {"message": "Player marked as unsold"}
-        
+
+        # Player name/photo feed last_result for the boards.
+        player_doc = db.collection('players').document(player_id).get()
+        player_data = player_doc.to_dict() if player_doc.exists else {}
+
         # Update player
         db.collection('players').document(player_id).update({
             'status': PlayerStatus.SOLD.value,
             'sold_to_team_id': state_data['current_team_id'],
             'sold_price': state_data['current_bid']
         })
-        
+
         # Update team
         team_doc = db.collection('teams').document(state_data['current_team_id']).get()
+        team_data = team_doc.to_dict() if team_doc.exists else {}
         if team_doc.exists:
-            team_data = team_doc.to_dict()
             new_spent = team_data['spent'] + state_data['current_bid']
             new_remaining = team_data['budget'] - new_spent
             new_players_count = team_data['players_count'] + 1
-            
+
             db.collection('teams').document(state_data['current_team_id']).update({
                 'spent': new_spent,
                 'remaining': new_remaining,
                 'players_count': new_players_count
             })
-        
-        # Clear current player from auction state
+
+        # Clear current player from auction state and record the result
+        # so the LED board and overlay flash SOLD.
         db.collection('auction_state').document(auction_state_id).update({
             'current_player_id': None,
             'current_bid': None,
             'current_team_id': None,
             'current_team_name': None,
-            'bid_history': []
+            'bid_history': [],
+            'last_result': _firestore_last_result_sold(
+                player_id,
+                player_data,
+                state_data['current_team_id'],
+                team_data,
+                state_data['current_bid'],
+            ),
         })
         
         return {"message": "Bid finalized successfully"}
@@ -5996,7 +6057,8 @@ async def complete_bid_transaction(
                 'players_count': new_players_count
             })
             
-            # Clear auction state
+            # Clear auction state and record the result so the LED
+            # board and overlay flash SOLD (12s last_result window).
             auction_state_id = f"auction_{event_id}"
             auction_ref = db.collection('auction_state').document(auction_state_id)
             transaction.update(auction_ref, {
@@ -6005,7 +6067,14 @@ async def complete_bid_transaction(
                 'current_team_id': None,
                 'current_team_name': None,
                 'status': AuctionStatus.IN_PROGRESS.value,
-                'bid_history': []
+                'bid_history': [],
+                'last_result': _firestore_last_result_sold(
+                    player_id,
+                    player_doc.to_dict(),
+                    team_id,
+                    team_data,
+                    amount,
+                ),
             })
             
             return team_data
@@ -6117,7 +6186,10 @@ async def sell_player_directly(
                     'current_bid': 0,
                     'current_team_id': None,
                     'current_team_name': None,
-                    'bid_history': []
+                    'bid_history': [],
+                    'last_result': _firestore_last_result_sold(
+                        player_id, player_data, team_id, team_data, price
+                    ),
                 })
         
         return {
@@ -6177,7 +6249,8 @@ async def mark_player_unsold(
                     'current_bid': 0,
                     'current_team_id': None,
                     'current_team_name': None,
-                    'bid_history': []
+                    'bid_history': [],
+                    'last_result': _firestore_last_result_unsold(player_id, player_data),
                 })
         
         return {
