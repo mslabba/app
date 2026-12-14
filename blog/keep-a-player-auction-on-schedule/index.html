@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Keeping a Sports Player Auction on Time | PowerAuction</title>
+<meta content="Long auctions lose the room. Simple ways to plan the order, set a pace, plan breaks and keep a player auction moving without rushing owners." name="description"/>
+<meta content="index, follow" name="robots"/>
+<link href="https://thepowerauction.com/blog/keep-a-player-auction-on-schedule" rel="canonical"/>
+<meta content="How to Keep a Player Auction on Schedule" property="og:title"/>
+<meta content="Long auctions lose the room. Simple ways to plan the order, set a pace, plan breaks and keep a player auction moving without rushing owners." property="og:description"/>
+<meta content="https://thepowerauction.com/images/marketing/keep-a-player-auction-on-schedule.jpg" property="og:image"/>
+<meta content="https://thepowerauction.com/blog/keep-a-player-auction-on-schedule" property="og:url"/>
+<meta content="article" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="How to Keep a Player Auction on Schedule" name="twitter:title"/>
+<meta content="Long auctions lose the room. Simple ways to plan the order, set a pace, plan breaks and keep a player auction moving without rushing owners." name="twitter:description"/>
+<meta content="https://thepowerauction.com/images/marketing/keep-a-player-auction-on-schedule.jpg" name="twitter:image"/>
+<link href="/images/favicon/favicon.ico" rel="icon" sizes="any"/>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Outfit:wght@500;600;700;800&amp;display=swap" rel="stylesheet"/>
+<style>
+:root {
+  --pa-void: #060507;
+  --pa-navy-950: #0a0809;
+  --pa-navy-800: #1c1518;
+  --pa-gold: #e8b923;
+  --pa-white: #ffffff;
+  --pa-off: #f7f4f4;
+  --pa-slate-300: #c4b4b7;
+  --pa-slate-100: #efe8e9;
+  --pa-brand: #e11d2e;
+  --pa-border: rgba(255,255,255,0.1);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: Inter, system-ui, sans-serif;
+  background:
+    radial-gradient(ellipse 70% 40% at 50% 0%, rgba(225,29,46,0.14), transparent 60%),
+    var(--pa-void);
+  color: var(--pa-off);
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--pa-gold); }
+img { max-width: 100%; }
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(10,8,9,0.92);
+  border-bottom: 1px solid var(--pa-border);
+  backdrop-filter: blur(12px);
+}
+.nav {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0.85rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--pa-white);
+  text-decoration: none;
+}
+.logo img { width: 40px; height: 40px; display: block; }
+.logo-name {
+  font-family: Outfit, system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.logo-name span { color: var(--pa-brand); }
+.logo-tag {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--pa-slate-300);
+  letter-spacing: 0.03em;
+}
+.nav-links { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+.nav-links a {
+  color: var(--pa-slate-100);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 0.95rem;
+}
+.nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--pa-gold); }
+.column {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4.5rem;
+}
+.eyebrow {
+  margin: 0;
+  color: var(--pa-gold);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+}
+h1, h2, h3 {
+  font-family: Outfit, system-ui, sans-serif;
+  color: var(--pa-white);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-weight: 700;
+}
+h1 {
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  text-align: center;
+  margin: 0.65rem 0 0.35rem;
+}
+.meta {
+  text-align: center;
+  color: var(--pa-slate-300);
+  margin: 0 0 1.75rem;
+}
+.hero { margin: 0 0 2rem; }
+.hero img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 1rem;
+  border: 1px solid var(--pa-border);
+}
+.lead { font-size: 1.125rem; text-align: center; color: var(--pa-slate-100); }
+h2 { font-size: 1.55rem; margin: 2.25rem 0 0.65rem; }
+h3 { font-size: 1.15rem; margin: 1.6rem 0 0.35rem; color: var(--pa-gold); }
+p { margin: 0 0 1rem; }
+ol, ul { margin: 0 0 1rem; padding-left: 1.3rem; }
+li { margin: 0.35rem 0; }
+blockquote {
+  margin: 1.5rem 0;
+  padding: 1rem 1.25rem;
+  border-left: 3px solid var(--pa-gold);
+  background: rgba(232,185,35,0.06);
+  border-radius: 0 0.75rem 0.75rem 0;
+  color: var(--pa-slate-100);
+}
+blockquote p { margin: 0; }
+.end-cta {
+  margin-top: 2.5rem;
+  padding: 1.75rem 1.5rem;
+  background: var(--pa-navy-800);
+  border: 1px solid rgba(232,185,35,0.35);
+  border-radius: 1rem;
+  text-align: center;
+}
+.end-cta p { margin: 0; font-size: 1.1rem; color: var(--pa-slate-100); }
+.end-cta .cta-links { margin-top: 0.9rem; display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap; }
+.end-cta .cta-links a {
+  display: inline-block;
+  padding: 0.65rem 1.4rem;
+  border-radius: 0.6rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.end-cta .cta-links a.primary { background: var(--pa-brand); color: var(--pa-white); }
+.end-cta .cta-links a.secondary { border: 1px solid var(--pa-border); color: var(--pa-slate-100); }
+.site-footer {
+  border-top: 1px solid var(--pa-border);
+  color: var(--pa-slate-300);
+  text-align: center;
+  padding: 1.5rem 1rem 2rem;
+  font-size: 0.9rem;
+}
+.site-footer a { color: var(--pa-slate-100); text-decoration: none; }
+.site-footer a:hover { color: var(--pa-gold); }
+.card {
+  display: grid;
+  grid-template-columns: 16rem 1fr;
+  gap: 0;
+  background: var(--pa-navy-800);
+  border: 1px solid var(--pa-border);
+  border-radius: 1rem;
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  margin-top: 2rem;
+}
+.card img { width: 100%; height: 100%; object-fit: cover; display: block; min-height: 10rem; }
+.card-body { padding: 1.15rem 1.25rem 1.35rem; }
+.card-body h2 { margin: 0.25rem 0 0.5rem; font-size: 1.35rem; }
+.card-body p { margin: 0; color: var(--pa-slate-100); }
+.card-body .meta { text-align: left; margin: 0; }
+.card:hover { border-color: rgba(232,185,35,0.45); }
+@media (max-width: 720px) {
+  .card { grid-template-columns: 1fr; }
+}
+table { width: 100%; border-collapse: collapse; margin: 1.5rem 0; font-size: 0.95rem; }
+th, td { border: 1px solid var(--pa-border); padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+th { color: var(--pa-white); background: rgba(255,255,255,0.04); }
+.table-wrap { overflow-x: auto; }
+</style>
+<script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Article",
+      "headline": "How to Keep a Player Auction on Schedule",
+      "datePublished": "2026-12-12",
+      "author": {
+        "@type": "Organization",
+        "name": "PowerAuction Team"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "PowerAuction",
+        "url": "https://thepowerauction.com"
+      },
+      "image": "https://thepowerauction.com/images/marketing/keep-a-player-auction-on-schedule.jpg",
+      "mainEntityOfPage": "https://thepowerauction.com/blog/keep-a-player-auction-on-schedule",
+      "description": "Long auctions lose the room. Simple ways to plan the order, set a pace, plan breaks and keep a player auction moving without rushing owners."
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How long does a player auction take?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "It varies with players, teams and pace. Time a trial run for your own estimate."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Should we limit time per player?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Many organisers do. Set it, tell owners, and apply it the same way for everyone."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can we split an auction over two days?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, if your league agrees. Make sure owners know what carries over."
+          }
+        }
+      ]
+    }
+  ]
+}</script></head>
+<body>
+<header class="site-header">
+<div class="nav">
+<a class="logo" href="/">
+<img alt="" height="40" src="/images/sports/logo-final.png" width="40"/>
+<span>
+<span class="logo-name">Power<span>Auction</span></span>
+<span class="logo-tag">Powered by Turgut</span>
+</span>
+</a>
+<nav aria-label="Primary" class="nav-links">
+<a href="/">Home</a>
+<a href="/blog">Blog</a>
+</nav>
+</div>
+</header>
+<main class="column">
+<p class="eyebrow">Blog</p>
+<h1>How to Keep a Player Auction on Schedule</h1>
+<p class="meta"><time datetime="2026-12-12">12 December 2026</time> · By PowerAuction Team</p>
+<figure class="hero">
+<img alt="Illustration of a wall clock beside a player auction stage, with owners at their tables." height="720" src="/images/marketing/keep-a-player-auction-on-schedule.jpg" width="1280"/>
+</figure>
+<article><p>A player auction runs on time when the organiser plans the order, sets a pace in advance and builds in breaks. The length depends on how many players you have and how many teams are bidding, so work out your own estimate by running a few players through before the day.</p>
+<h2 id="why-do-auctions-run-long">Why do auctions run long?</h2>
+<ul>
+<li>Too many players for the time available.</li>
+<li>Owners discussing every bid at length.</li>
+<li>Missing players or paperwork stopping the room.</li>
+<li>No breaks, so people drift off and return late.</li>
+</ul>
+<h2 id="how-do-you-estimate-the-time">How do you estimate the time?</h2>
+<p>Take a sample of players, run them through as you would on the day, and time them. Multiply by your player count, then add time for breaks and a margin. Your number will be different from another league's, so do not borrow one.</p>
+<h2 id="how-can-you-set-the-order">How can you set the order?</h2>
+<ul>
+<li>Decide whether players go by category, by skill group or at random, and tell owners beforehand.</li>
+<li>Put popular players where energy is needed, such as after a break, not all at the start.</li>
+<li>Keep a reserve list for players who are late.</li>
+</ul>
+<h2 id="how-do-you-set-a-pace">How do you set a pace?</h2>
+<p>Agree with owners how long they get for each player and what the room does when bidding stalls. Whoever runs the room announces the pace at the start and keeps to it, so no owner feels rushed or favoured.</p>
+<h2 id="when-should-you-take-breaks">When should you take breaks?</h2>
+<p>Plan one or two, at natural points between rounds or categories. Announce when the break ends and start on time. Use breaks for sponsor messages, squad checks and sorting out any open questions.</p>
+<h2 id="what-if-you-fall-behind">What if you fall behind?</h2>
+<p>Decide in advance: extend the session, shorten the pace, or move remaining players to a second session. Pick one rule and tell owners at the start.</p>
+<h2 id="a-short-checklist">A short checklist</h2>
+<ul>
+<li>Time estimate based on a trial run</li>
+<li>Order and category plan shared with owners</li>
+<li>Pace rule announced at the start</li>
+<li>Breaks planned with end times</li>
+<li>A fallback if you run late</li>
+</ul>
+<h2 id="faq">FAQ</h2>
+<p><strong>How long does a player auction take?</strong> It varies with players, teams and pace. Time a trial run for your own estimate.</p>
+<p><strong>Should we limit time per player?</strong> Many organisers do. Set it, tell owners, and apply it the same way for everyone.</p>
+<p><strong>Can we split an auction over two days?</strong> Yes, if your league agrees. Make sure owners know what carries over.</p>
+<h2 id="planning-your-auction">Planning your auction?</h2>
+<p>Questions about running your player auction? Email <a href="mailto:powerauction@inraylabs.com">powerauction@inraylabs.com</a>.</p></article></main>
+<footer class="site-footer">
+<p>© 2026 PowerAuction. <a href="/">Home</a> · <a href="/blog">Blog</a></p>
+</footer>
+</body>
+</html>

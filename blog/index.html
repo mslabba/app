@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blog — PowerAuction</title>
+  <meta name="description" content="Guides for organizers running a sports player auction, from registration and categories to live bidding.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://thepowerauction.com/blog">
+  <meta property="og:title" content="Blog — PowerAuction">
+  <meta property="og:description" content="Guides for organizers running a sports player auction, from registration and categories to live bidding.">
+  <meta property="og:url" content="https://thepowerauction.com/blog">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://thepowerauction.com/images/marketing/what-is-a-sports-player-auction.jpg">
+  <link rel="icon" href="/images/favicon/favicon.ico" sizes="any">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+:root {
+  --pa-void: #060507;
+  --pa-navy-950: #0a0809;
+  --pa-navy-800: #1c1518;
+  --pa-gold: #e8b923;
+  --pa-white: #ffffff;
+  --pa-off: #f7f4f4;
+  --pa-slate-300: #c4b4b7;
+  --pa-slate-100: #efe8e9;
+  --pa-brand: #e11d2e;
+  --pa-border: rgba(255,255,255,0.1);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: Inter, system-ui, sans-serif;
+  background:
+    radial-gradient(ellipse 70% 40% at 50% 0%, rgba(225,29,46,0.14), transparent 60%),
+    var(--pa-void);
+  color: var(--pa-off);
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--pa-gold); }
+img { max-width: 100%; }
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(10,8,9,0.92);
+  border-bottom: 1px solid var(--pa-border);
+  backdrop-filter: blur(12px);
+}
+.nav {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0.85rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--pa-white);
+  text-decoration: none;
+}
+.logo img { width: 40px; height: 40px; display: block; }
+.logo-name {
+  font-family: Outfit, system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.logo-name span { color: var(--pa-brand); }
+.logo-tag {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--pa-slate-300);
+  letter-spacing: 0.03em;
+}
+.nav-links { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+.nav-links a {
+  color: var(--pa-slate-100);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 0.95rem;
+}
+.nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--pa-gold); }
+.column {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4.5rem;
+}
+.eyebrow {
+  margin: 0;
+  color: var(--pa-gold);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+}
+h1, h2, h3 {
+  font-family: Outfit, system-ui, sans-serif;
+  color: var(--pa-white);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-weight: 700;
+}
+h1 {
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  text-align: center;
+  margin: 0.65rem 0 0.35rem;
+}
+.meta {
+  text-align: center;
+  color: var(--pa-slate-300);
+  margin: 0 0 1.75rem;
+}
+.hero { margin: 0 0 2rem; }
+.hero img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 1rem;
+  border: 1px solid var(--pa-border);
+}
+.lead { font-size: 1.125rem; text-align: center; color: var(--pa-slate-100); }
+h2 { font-size: 1.55rem; margin: 2.25rem 0 0.65rem; }
+h3 { font-size: 1.15rem; margin: 1.6rem 0 0.35rem; color: var(--pa-gold); }
+p { margin: 0 0 1rem; }
+ol { margin: 0 0 1rem; padding-left: 1.3rem; }
+li { margin: 0.35rem 0; }
+.site-footer {
+  border-top: 1px solid var(--pa-border);
+  color: var(--pa-slate-300);
+  text-align: center;
+  padding: 1.5rem 1rem 2rem;
+  font-size: 0.9rem;
+}
+.site-footer a { color: var(--pa-slate-100); text-decoration: none; }
+.site-footer a:hover { color: var(--pa-gold); }
+.card {
+  display: grid;
+  grid-template-columns: 16rem 1fr;
+  gap: 0;
+  background: var(--pa-navy-800);
+  border: 1px solid var(--pa-border);
+  border-radius: 1rem;
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  margin-top: 2rem;
+}
+.card img { width: 100%; height: 100%; object-fit: cover; display: block; min-height: 10rem; }
+.card-body { padding: 1.15rem 1.25rem 1.35rem; }
+.card-body h2 { margin: 0.25rem 0 0.5rem; font-size: 1.35rem; }
+.card-body p { margin: 0; color: var(--pa-slate-100); }
+.card-body .meta { text-align: left; margin: 0; }
+.card:hover { border-color: rgba(232,185,35,0.45); }
+@media (max-width: 720px) {
+  .card { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+  <header class="site-header">
+  <div class="nav">
+    <a class="logo" href="/">
+      <img src="/images/sports/logo-final.png" alt="" width="40" height="40">
+      <span>
+        <span class="logo-name">Power<span>Auction</span></span>
+        <span class="logo-tag">Powered by Turgut</span>
+      </span>
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="/">Home</a>
+      <a href="/blog" aria-current="page">Blog</a>
+    </nav>
+  </div>
+</header>
+  <main class="column">
+    <p class="eyebrow">Blog</p>
+    <h1>Guides for running a player auction</h1>
+    <p class="lead">Practical notes on how a sports player auction works, written for organizers.</p>
+    <a class="card" href="/blog/keep-a-player-auction-on-schedule">
+<img alt="Illustration of a wall clock beside a player auction stage, with owners at their tables." height="720" src="/images/marketing/keep-a-player-auction-on-schedule.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-12-12">12 December 2026</time></p>
+<h2>How to Keep a Player Auction on Schedule</h2>
+<p>Long auctions lose the room. Simple ways to plan the order, set a pace, plan breaks and keep a player auction moving without rushing owners.</p>
+</div>
+</a>
+<a class="card" href="/blog/absent-players-sports-player-auction">
+<img alt="Illustration of an auction stage with an empty chair and a blank player card on the big screen." height="720" src="/images/marketing/absent-players-sports-player-auction.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-12-10">10 December 2026</time></p>
+<h2>What to Do When a Player Doesn't Show Up on Auction Day</h2>
+<p>A registered player is missing when their turn comes. Simple organiser rules for no-shows: wait, skip, come back later, or replace, applied the same for everyone.</p>
+</div>
+</a>
+<a class="card" href="/blog/retained-players-before-sports-auction">
+<img alt="Illustration of a team owner holding a few player cards aside while the rest appear on the auction screen." height="720" src="/images/marketing/retained-players-before-sports-auction.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-12-08">8 December 2026</time></p>
+<h2>Should You Retain Players Before a Sports Player Auction?</h2>
+<p>Retention keeps a few players with a team before bidding starts. When it helps, when to skip it, and what the rule should say so every owner is treated the same.</p>
+</div>
+</a>
+<a class="card" href="/blog/promote-player-auction-registration">
+<img alt="Illustration of phones and a laptop sharing a player registration form for a sports auction." height="720" src="/images/marketing/promote-player-auction-registration.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-12-05">5 December 2026</time></p>
+<h2>How to Promote a Player Auction Before Registration Closes</h2>
+<p>Fill your player pool before the deadline. A practical plan for sharing one registration link, reminding players and closing on time.</p>
+</div>
+</a>
+<a class="card" href="/blog/mock-auction-rehearsal-player-auction">
+<img alt="Illustration of a practice run in an auction hall, with placeholder player cards on the big screen." height="720" src="/images/marketing/mock-auction-rehearsal-player-auction.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-12-03">3 December 2026</time></p>
+<h2>How to Run a Mock Auction Before the Real Player Auction</h2>
+<p>A short rehearsal before auction day catches most problems. Here is how organisers can run a mock player auction with owners and operators.</p>
+</div>
+</a>
+<a class="card" href="/blog/brief-team-owners-before-player-auction">
+<img alt="Illustration of an organiser briefing seated team owners before a player auction." height="720" src="/images/marketing/brief-team-owners-before-player-auction.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-12-01">1 December 2026</time></p>
+<h2>How to Brief Team Owners Before a Player Auction</h2>
+<p>Team owners who know the rules, budget and running order before auction day cause fewer disputes. What to send them and when.</p>
+</div>
+</a>
+<a class="card" href="/blog/auction-sponsor-branding">
+<img alt="Conceptual illustration of a sports player auction screen with a player silhouette and fictitious sponsor shapes; not a PowerAuction screenshot." height="720" src="/images/marketing/auction-sponsor-branding.jpg" width="1280"/>
+<div class="card-body">
+<p class="meta"><time datetime="2026-11-07">7 November 2026</time></p>
+<h2>Sponsors on the Auction Screen, Not on a Side Banner</h2>
+<p>Why sponsor logos belong on the live sports auction screen — seen by the crowd, stream and team owners — and how to prepare logos so they look sharp on the night.</p>
+</div>
+</a>
+<a class="card" href="/blog/how-to-manage-unsold-players">
+      <img src="/images/marketing/how-to-manage-unsold-players.jpg" alt="Auction screen showing a player card marked unsold, with team tables in the background." width="1280" height="720">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-10-29">29 October 2026</time></p>
+        <h2>How to Manage Unsold Players in a Sports Auction</h2>
+        <p>What to do when nobody bids on a player: the common rules for unsold players, how to pick one for your tournament, and how to handle teams that end the auction short of a full squad.</p>
+      </div>
+    </a>
+    <a class="card" href="/blog/how-to-stream-a-player-auction-on-youtube">
+      <img src="/images/marketing/how-to-stream-a-player-auction-on-youtube.jpg" alt="Auction venue with a big screen showing a player card and countdown, and a phone showing the same auction as a live stream." width="1280" height="720">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-10-17">17 October 2026</time></p>
+        <h2>How to Stream a Player Auction Live on YouTube</h2>
+        <p>Run the auction in the venue, give the streaming link to a YouTube streamer, and rehearse before the day, so players and fans can watch every bid online. A practical guide.</p>
+      </div>
+    </a>
+    <a class="card" href="/blog/sports-player-auction-rules">
+      <img src="/images/marketing/sports-player-auction-rules.jpg" alt="Organiser&#x27;s desk with a rulebook, pen, whistle, cricket ball and a tablet showing team cards." width="1280" height="720">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-10-16">16 October 2026</time></p>
+        <h2>How to Create Rules for a Sports Player Auction</h2>
+        <p>Good player auction rules cover eligibility, categories, purses, squad size, base prices, bid increments, unsold players and disputes. Use this checklist to write yours.</p>
+      </div>
+    </a>
+    <a class="card" href="/blog/how-to-organize-a-sports-player-auction">
+      <img src="/images/marketing/how-to-organize-a-sports-player-auction.jpg" alt="An organiser at a wooden table at sunset with a tablet showing colourful team cards, a clipboard of blank player silhouette cards, a cricket ball and a bat" width="1280" height="720">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-10-15">15 October 2026</time></p>
+        <h2>How to Organize a Sports Player Auction (Without a Spreadsheet)</h2>
+        <p>To organize a sports player auction: open registration, set categories, create teams and purses, fix base prices and rules, then run live bidding. A step-by-step plan.</p>
+      </div>
+    </a>
+    <a class="card" href="/blog/player-auction-vs-player-draft">
+      <img src="/images/marketing/player-auction-vs-player-draft.jpg" alt="Split image: a team owner raising a bid paddle in a live auction room, and blank player cards laid out in rows like a draft board" width="1280" height="720">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-10-14">14 October 2026</time></p>
+        <h2>Player Auction vs Player Draft: What&#x27;s the Difference?</h2>
+        <p>A player auction lets teams bid for players against a purse; a draft gives teams picks in a fixed order. Compare fairness, effort and fit for your league.</p>
+      </div>
+    </a>
+    <a class="card" href="/blog/how-to-conduct-cricket-player-auction">
+      <img src="/images/marketing/how-to-conduct-cricket-player-auction.jpg" alt="How to conduct a cricket player auction for a local tournament" width="1600" height="900">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-10-10">10 October 2026</time></p>
+        <h2>How to Conduct a Cricket Player Auction: The Complete Organizer's Guide</h2>
+        <p>Running a cricket player auction for your local tournament is simpler than it looks — if you fix four decisions before auction day: who can play, how many teams there are, what each team's purse is, and how big a squad each team can hold.</p>
+      </div>
+    </a>
+    <a class="card" href="/blog/what-is-a-sports-player-auction">
+      <img src="/images/marketing/what-is-a-sports-player-auction.jpg" alt="Team owners at a table watching a cricket player card on a large screen, with an operator at a side desk." width="1600" height="900">
+      <div class="card-body">
+        <p class="meta"><time datetime="2026-09-29">29 September 2026</time></p>
+        <h2>What Is a Sports Player Auction? A Complete Guide</h2>
+        <p>A sports player auction is a live event where teams bid for players, one at a time. Each team spends from a purse the organizer sets. When a player is sold, that player joins the winning team’s squad and the price comes off that team’s purse.</p>
+      </div>
+    </a>
+  </main>
+  <footer class="site-footer">
+  <p>© 2026 PowerAuction. <a href="/">Home</a> · <a href="/blog">Blog</a></p>
+</footer>
+</body>
+</html>

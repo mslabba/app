@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Absent Players in a Sports Player Auction: What to Do | PowerAuction</title>
+<meta content="A registered player is missing when their turn comes. Simple organiser rules for no-shows: wait, skip, come back later, or replace, applied the same for everyone." name="description"/>
+<meta content="index, follow" name="robots"/>
+<link href="https://thepowerauction.com/blog/absent-players-sports-player-auction" rel="canonical"/>
+<meta content="What to Do When a Player Doesn't Show Up on Auction Day" property="og:title"/>
+<meta content="A registered player is missing when their turn comes. Simple organiser rules for no-shows: wait, skip, come back later, or replace, applied the same for everyone." property="og:description"/>
+<meta content="https://thepowerauction.com/images/marketing/absent-players-sports-player-auction.jpg" property="og:image"/>
+<meta content="https://thepowerauction.com/blog/absent-players-sports-player-auction" property="og:url"/>
+<meta content="article" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="What to Do When a Player Doesn't Show Up on Auction Day" name="twitter:title"/>
+<meta content="A registered player is missing when their turn comes. Simple organiser rules for no-shows: wait, skip, come back later, or replace, applied the same for everyone." name="twitter:description"/>
+<meta content="https://thepowerauction.com/images/marketing/absent-players-sports-player-auction.jpg" name="twitter:image"/>
+<link href="/images/favicon/favicon.ico" rel="icon" sizes="any"/>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Outfit:wght@500;600;700;800&amp;display=swap" rel="stylesheet"/>
+<style>
+:root {
+  --pa-void: #060507;
+  --pa-navy-950: #0a0809;
+  --pa-navy-800: #1c1518;
+  --pa-gold: #e8b923;
+  --pa-white: #ffffff;
+  --pa-off: #f7f4f4;
+  --pa-slate-300: #c4b4b7;
+  --pa-slate-100: #efe8e9;
+  --pa-brand: #e11d2e;
+  --pa-border: rgba(255,255,255,0.1);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: Inter, system-ui, sans-serif;
+  background:
+    radial-gradient(ellipse 70% 40% at 50% 0%, rgba(225,29,46,0.14), transparent 60%),
+    var(--pa-void);
+  color: var(--pa-off);
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--pa-gold); }
+img { max-width: 100%; }
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(10,8,9,0.92);
+  border-bottom: 1px solid var(--pa-border);
+  backdrop-filter: blur(12px);
+}
+.nav {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0.85rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--pa-white);
+  text-decoration: none;
+}
+.logo img { width: 40px; height: 40px; display: block; }
+.logo-name {
+  font-family: Outfit, system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.logo-name span { color: var(--pa-brand); }
+.logo-tag {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--pa-slate-300);
+  letter-spacing: 0.03em;
+}
+.nav-links { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+.nav-links a {
+  color: var(--pa-slate-100);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 0.95rem;
+}
+.nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--pa-gold); }
+.column {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4.5rem;
+}
+.eyebrow {
+  margin: 0;
+  color: var(--pa-gold);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+}
+h1, h2, h3 {
+  font-family: Outfit, system-ui, sans-serif;
+  color: var(--pa-white);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-weight: 700;
+}
+h1 {
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  text-align: center;
+  margin: 0.65rem 0 0.35rem;
+}
+.meta {
+  text-align: center;
+  color: var(--pa-slate-300);
+  margin: 0 0 1.75rem;
+}
+.hero { margin: 0 0 2rem; }
+.hero img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 1rem;
+  border: 1px solid var(--pa-border);
+}
+.lead { font-size: 1.125rem; text-align: center; color: var(--pa-slate-100); }
+h2 { font-size: 1.55rem; margin: 2.25rem 0 0.65rem; }
+h3 { font-size: 1.15rem; margin: 1.6rem 0 0.35rem; color: var(--pa-gold); }
+p { margin: 0 0 1rem; }
+ol, ul { margin: 0 0 1rem; padding-left: 1.3rem; }
+li { margin: 0.35rem 0; }
+blockquote {
+  margin: 1.5rem 0;
+  padding: 1rem 1.25rem;
+  border-left: 3px solid var(--pa-gold);
+  background: rgba(232,185,35,0.06);
+  border-radius: 0 0.75rem 0.75rem 0;
+  color: var(--pa-slate-100);
+}
+blockquote p { margin: 0; }
+.end-cta {
+  margin-top: 2.5rem;
+  padding: 1.75rem 1.5rem;
+  background: var(--pa-navy-800);
+  border: 1px solid rgba(232,185,35,0.35);
+  border-radius: 1rem;
+  text-align: center;
+}
+.end-cta p { margin: 0; font-size: 1.1rem; color: var(--pa-slate-100); }
+.end-cta .cta-links { margin-top: 0.9rem; display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap; }
+.end-cta .cta-links a {
+  display: inline-block;
+  padding: 0.65rem 1.4rem;
+  border-radius: 0.6rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.end-cta .cta-links a.primary { background: var(--pa-brand); color: var(--pa-white); }
+.end-cta .cta-links a.secondary { border: 1px solid var(--pa-border); color: var(--pa-slate-100); }
+.site-footer {
+  border-top: 1px solid var(--pa-border);
+  color: var(--pa-slate-300);
+  text-align: center;
+  padding: 1.5rem 1rem 2rem;
+  font-size: 0.9rem;
+}
+.site-footer a { color: var(--pa-slate-100); text-decoration: none; }
+.site-footer a:hover { color: var(--pa-gold); }
+.card {
+  display: grid;
+  grid-template-columns: 16rem 1fr;
+  gap: 0;
+  background: var(--pa-navy-800);
+  border: 1px solid var(--pa-border);
+  border-radius: 1rem;
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  margin-top: 2rem;
+}
+.card img { width: 100%; height: 100%; object-fit: cover; display: block; min-height: 10rem; }
+.card-body { padding: 1.15rem 1.25rem 1.35rem; }
+.card-body h2 { margin: 0.25rem 0 0.5rem; font-size: 1.35rem; }
+.card-body p { margin: 0; color: var(--pa-slate-100); }
+.card-body .meta { text-align: left; margin: 0; }
+.card:hover { border-color: rgba(232,185,35,0.45); }
+@media (max-width: 720px) {
+  .card { grid-template-columns: 1fr; }
+}
+table { width: 100%; border-collapse: collapse; margin: 1.5rem 0; font-size: 0.95rem; }
+th, td { border: 1px solid var(--pa-border); padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+th { color: var(--pa-white); background: rgba(255,255,255,0.04); }
+.table-wrap { overflow-x: auto; }
+</style>
+<script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Article",
+      "headline": "What to Do When a Player Doesn't Show Up on Auction Day",
+      "datePublished": "2026-12-10",
+      "author": {
+        "@type": "Organization",
+        "name": "PowerAuction Team"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "PowerAuction",
+        "url": "https://thepowerauction.com"
+      },
+      "image": "https://thepowerauction.com/images/marketing/absent-players-sports-player-auction.jpg",
+      "mainEntityOfPage": "https://thepowerauction.com/blog/absent-players-sports-player-auction",
+      "description": "A registered player is missing when their turn comes. Simple organiser rules for no-shows: wait, skip, come back later, or replace, applied the same for everyone."
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Can we auction a player who is not present?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, if your rules allow it and the player has agreed."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How long should we wait?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Short enough to keep the room moving. Set it before the day."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What if a sold player then withdraws?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Decide in the rules whether the team can replace them and what happens to the purse."
+          }
+        }
+      ]
+    }
+  ]
+}</script></head>
+<body>
+<header class="site-header">
+<div class="nav">
+<a class="logo" href="/">
+<img alt="" height="40" src="/images/sports/logo-final.png" width="40"/>
+<span>
+<span class="logo-name">Power<span>Auction</span></span>
+<span class="logo-tag">Powered by Turgut</span>
+</span>
+</a>
+<nav aria-label="Primary" class="nav-links">
+<a href="/">Home</a>
+<a href="/blog">Blog</a>
+</nav>
+</div>
+</header>
+<main class="column">
+<p class="eyebrow">Blog</p>
+<h1>What to Do When a Player Doesn't Show Up on Auction Day</h1>
+<p class="meta"><time datetime="2026-12-10">10 December 2026</time> · By PowerAuction Team</p>
+<figure class="hero">
+<img alt="Illustration of an auction stage with an empty chair and a blank player card on the big screen." height="720" src="/images/marketing/absent-players-sports-player-auction.jpg" width="1280"/>
+</figure>
+<article><p>If a registered player is not there when their turn comes, the organiser needs a rule, not an argument. Decide in advance whether you wait, skip and return, or remove the player, and apply it the same way to everyone.</p>
+<h2 id="why-does-it-matter">Why does it matter?</h2>
+<p>An absent player stalls the room. Owners wait, the crowd loses interest, and if you improvise, someone will feel treated unfairly. A written rule avoids that.</p>
+<h2 id="what-are-your-options">What are your options?</h2>
+<ol>
+<li><strong>Auction anyway.</strong> Fine if the player agreed in advance to be auctioned in absentia (for example, they are travelling, but registered).</li>
+<li><strong>Skip and come back.</strong> Move to the next player and return to this one later in the session.</li>
+<li><strong>Move to a later round.</strong> Place them with unsold players for a second round, if you run one.</li>
+<li><strong>Remove from the pool.</strong> After a deadline, a no-show is out.</li>
+</ol>
+<p>Pick the one that fits your league. Do not mix options between players.</p>
+<h2 id="what-should-the-rule-say">What should the rule say?</h2>
+<ul>
+<li>Whether players must be present, or can be auctioned without being there.</li>
+<li>How long to wait before moving on. Use your own time limit.</li>
+<li>Where a skipped player goes, and when they return.</li>
+<li>What happens if the player never arrives.</li>
+<li>Whether a team that bought a player who later pulls out can replace them, and how.</li>
+</ul>
+<h2 id="how-should-you-tell-players-and-owners">How should you tell players and owners?</h2>
+<p>Include the rule in the registration confirmation and repeat it in the owners' briefing. Ask players to confirm attendance a day before, and keep a short list of anyone who might be late.</p>
+<h2 id="what-should-the-auction-day-team-do">What should the auction-day team do?</h2>
+<ul>
+<li>The person running the room announces the rule when a player is missing, rather than deciding on the spot.</li>
+<li>Someone keeps a list of skipped players so none are forgotten.</li>
+<li>Check that the final squads include every player who was sold, and note any who were removed.</li>
+</ul>
+<h2 id="faq">FAQ</h2>
+<p><strong>Can we auction a player who is not present?</strong> Yes, if your rules allow it and the player has agreed.</p>
+<p><strong>How long should we wait?</strong> Short enough to keep the room moving. Set it before the day.</p>
+<p><strong>What if a sold player then withdraws?</strong> Decide in the rules whether the team can replace them and what happens to the purse.</p>
+<h2 id="planning-your-auction">Planning your auction?</h2>
+<p>Questions about running your player auction? Email <a href="mailto:powerauction@inraylabs.com">powerauction@inraylabs.com</a>.</p></article></main>
+<footer class="site-footer">
+<p>© 2026 PowerAuction. <a href="/">Home</a> · <a href="/blog">Blog</a></p>
+</footer>
+</body>
+</html>
