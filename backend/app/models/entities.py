@@ -290,6 +290,77 @@ class EventSchedule(Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
+class TournamentMatch(Base):
+    """One tournament match (KGRA conduction modules).
+
+    Document-shaped like EventSchedule for Firestore parity: the full
+    match record (fixture, toss, playing XIs, checklist, innings,
+    result) lives in `data` JSONB, identical to the Firestore
+    `tournament_matches` document. event_id / match_number / status
+    are lifted into columns for querying and ordering.
+    """
+
+    __tablename__ = "tournament_matches"
+    __table_args__ = (
+        Index("ix_tournament_matches_event_id", "event_id"),
+        UniqueConstraint(
+            "event_id", "match_number", name="uq_tournament_matches_event_number"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("events.id"), nullable=False
+    )
+    match_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="scheduled")
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class TournamentChecklistTemplate(Base):
+    """Per-event match-day checklist template (one row per event).
+
+    No row = the KGRA default template from app.tournament. Matches
+    instantiate their own checklist at generation time, so editing
+    the template never rewrites a match already in progress.
+    """
+
+    __tablename__ = "tournament_checklist_templates"
+    __table_args__ = (Index("ix_tournament_checklist_templates_event_id", "event_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("events.id"), nullable=False, unique=True
+    )
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class TournamentNotification(Base):
+    """A prepared notification template record — PREPARATION ONLY.
+
+    Status is always "gated": nothing sends these. Sending needs the
+    organiser's explicit approval immediately before the action, and
+    the WhatsApp sender is at its free-plan limit until 4 Jan 2027.
+    The full record lives in `data` JSONB (Firestore parity).
+    """
+
+    __tablename__ = "tournament_notifications"
+    __table_args__ = (Index("ix_tournament_notifications_event_id", "event_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("events.id"), nullable=False
+    )
+    match_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
 class AuctionState(Base):
     __tablename__ = "auction_states"
 

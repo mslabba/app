@@ -19,6 +19,8 @@ import {
   MonitorPlay,
   ChevronRight,
   Sparkles,
+  Swords,
+  ClipboardCheck,
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { logOut } from '@/lib/firebase';
@@ -151,6 +153,16 @@ const AppShell = ({ children, title, subtitle, hideSidebar = false }) => {
               to: `/admin/events/${activeEventId}/schedule`,
               label: 'Schedule',
               icon: Calendar,
+            },
+            {
+              to: `/admin/events/${activeEventId}/matches`,
+              label: 'Matches',
+              icon: Swords,
+            },
+            {
+              to: `/admin/events/${activeEventId}/matchday`,
+              label: 'Match day',
+              icon: ClipboardCheck,
             },
             {
               to: `/admin/analytics/${activeEventId}`,

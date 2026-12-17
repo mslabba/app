@@ -36,6 +36,10 @@ import EventSettings from '@/pages/EventSettings';
 import DisplayBoardSettings from '@/pages/DisplayBoardSettings';
 import EventMembers from '@/pages/EventMembers';
 import EventSchedule from '@/pages/EventSchedule';
+import TournamentMatches from '@/pages/TournamentMatches';
+import MatchDay from '@/pages/MatchDay';
+import MatchDetail from '@/pages/MatchDetail';
+import PublicTournament from '@/pages/PublicTournament';
 import OrganizerOnboarding from '@/pages/OrganizerOnboarding';
 import LivePlayerBoard from '@/pages/LivePlayerBoard';
 import LiveTeamsBoard from '@/pages/LiveTeamsBoard';
@@ -184,6 +188,8 @@ function App() {
             <Route path="/contact-legacy" element={<ContactPage />} />
             <Route path="/promote-to-admin" element={<PromoteToAdmin />} />
             <Route path="/display/:eventId" element={<AuctionDisplay />} />
+            {/* Public tournament page — fixtures, results, points table; no login */}
+            <Route path="/tournament/:eventId" element={<PublicTournament />} />
             <Route path="/overlay/:eventId" element={<StreamOverlay />} />
             <Route path="/auctions/:eventId/register" element={<PublicPlayerRegistration />} />
 
@@ -347,6 +353,31 @@ function App() {
               element={
                 <ProtectedRoute requireSuperAdmin>
                   <EventSchedule />
+                </ProtectedRoute>
+              }
+            />
+            {/* Tournament conduction (KGRA modules) */}
+            <Route
+              path="/admin/events/:eventId/matches"
+              element={
+                <ProtectedRoute requireSuperAdmin>
+                  <TournamentMatches />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/events/:eventId/matchday"
+              element={
+                <ProtectedRoute requireSuperAdmin>
+                  <MatchDay />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/events/:eventId/matches/:matchId"
+              element={
+                <ProtectedRoute requireSuperAdmin>
+                  <MatchDetail />
                 </ProtectedRoute>
               }
             />
