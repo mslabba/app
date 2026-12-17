@@ -18,6 +18,9 @@ from app.models.entities import (
     PublicEventBroadcastToken,
     Sponsor,
     Team,
+    TournamentChecklistTemplate,
+    TournamentMatch,
+    TournamentNotification,
     User,
     Voucher,
 )
@@ -42,4 +45,7 @@ __all__ = [
     "Voucher",
     "OrganizerMember",
     "EventSchedule",
+    "TournamentMatch",
+    "TournamentChecklistTemplate",
+    "TournamentNotification",
 ]

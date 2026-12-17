@@ -2,6 +2,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 import base64
+import copy
 import hashlib
 import hmac
 import json
@@ -75,6 +76,7 @@ except Exception as _cfg_err:
 # so the generate endpoint works even when the Postgres config is
 # unavailable (Firestore-only mode).
 from app.schedule import generate_schedule as _generate_schedule
+from app.schedule import prepare_edited_schedule as _prepare_edited_schedule
 from app.schedule import validate_schedule as _validate_schedule
 # AI interpretation of free-text conditions (Groq). The module reads
 # GROQ_API_KEY from the environment itself; without a key the interpret
@@ -83,6 +85,16 @@ from app.schedule_ai import AINotConfiguredError as _AINotConfiguredError
 from app.schedule_ai import AIGenerationError as _AIGenerationError
 from app.schedule_ai import generate_schedule_ai_or_fallback as _generate_schedule_ai_or_fallback
 from app.schedule_ai import interpret_conditions as _interpret_conditions
+# Tournament conduction (KGRA modules): pure logic in app.tournament,
+# result-photo vision parsing in app.result_photo_ai (Groq, key only
+# from GROQ_API_KEY). Notifications are prepared templates only —
+# status "gated", no sending code path.
+from app import tournament as _tournament
+from app.result_photo_ai import (
+    ResultPhotoNotConfiguredError as _ResultPhotoNotConfiguredError,
+)
+from app.result_photo_ai import ResultPhotoParseError as _ResultPhotoParseError
+from app.result_photo_ai import parse_result_photo as _parse_result_photo
 
 logger.info(f"DATA_BACKEND={'postgres' if _USE_POSTGRES else 'firestore'}")
 
@@ -6862,13 +6874,43 @@ async def generate_ai_event_schedule(event_id: str, conditions: ScheduleConditio
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+def _persist_event_schedule(event_id: str, conditions: dict, schedule: dict) -> dict:
+    """Upsert the event's saved schedule on whichever backend is live.
+
+    One record per event, identical shape on both: Postgres
+    event_schedules row (JSONB conditions/schedule) or the Firestore
+    event_schedules/{event_id} document.
+    """
+    if _USE_POSTGRES and _pg:
+        return _pg.save_event_schedule(event_id, conditions, schedule)
+
+    if not db:
+        raise HTTPException(status_code=500, detail="Database not available")
+
+    now = datetime.now(timezone.utc).isoformat()
+    doc = {
+        'id': str(uuid.uuid4()),
+        'event_id': event_id,
+        'conditions': conditions,
+        'schedule': schedule,
+        'created_at': now,
+        'updated_at': now,
+    }
+    existing = db.collection('event_schedules').document(event_id).get()
+    if existing.exists:
+        doc['id'] = existing.to_dict().get('id', doc['id'])
+        doc['created_at'] = existing.to_dict().get('created_at', now)
+    db.collection('event_schedules').document(event_id).set(doc)
+    return doc
+
 @api_router.post("/events/{event_id}/schedule", response_model=EventSchedule)
 async def save_event_schedule(event_id: str, payload: SaveScheduleRequest, current_user: dict = Depends(require_event_organizer)):
     """Save a generated schedule for an event — replaces any saved schedule.
 
     The submitted schedule is re-validated against its conditions
     before saving, so a schedule that was not generated from these
-    conditions is refused.
+    conditions is refused. Organiser hand-edits go through the PUT
+    endpoint below instead.
     """
     try:
         if not await check_event_ownership(event_id, current_user):
@@ -6882,28 +6924,50 @@ async def save_event_schedule(event_id: str, payload: SaveScheduleRequest, curre
             _validate_schedule(conditions, schedule)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"Schedule does not match its conditions: {e}")
-        now = datetime.now(timezone.utc).isoformat()
+        return EventSchedule(**_persist_event_schedule(event_id, conditions, schedule))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-        if _USE_POSTGRES and _pg:
-            return EventSchedule(**_pg.save_event_schedule(event_id, conditions, schedule))
+@api_router.put("/events/{event_id}/schedule", response_model=EventSchedule)
+async def update_event_schedule(event_id: str, payload: UpdateScheduleRequest, current_user: dict = Depends(require_event_organizer)):
+    """Save an organiser-edited schedule — replaces any saved schedule.
 
-        if not db:
-            raise HTTPException(status_code=500, detail="Database not available")
+    Fixtures may diverge from the generation conditions (day, date,
+    times, teams, group, venue, added/removed fixtures). Structural
+    problems (a team playing itself, invalid date/time, missing
+    fields) are refused with 400; breaches of the soft conditions
+    (daily cap, rest, round-robin completeness, ...) are returned as
+    `warnings` and never block the save.
 
-        doc = {
-            'id': str(uuid.uuid4()),
-            'event_id': event_id,
-            'conditions': conditions,
-            'schedule': schedule,
-            'created_at': now,
-            'updated_at': now,
-        }
-        existing = db.collection('event_schedules').document(event_id).get()
-        if existing.exists:
-            doc['id'] = existing.to_dict().get('id', doc['id'])
-            doc['created_at'] = existing.to_dict().get('created_at', now)
-        db.collection('event_schedules').document(event_id).set(doc)
-        return EventSchedule(**doc)
+    If matches were already generated from the previous schedule, the
+    response flags `matches_out_of_sync` — the matches themselves are
+    never rewritten here; the organiser regenerates them (force) from
+    the matches board when ready.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only edit a schedule for events you created",
+            )
+        try:
+            schedule, warnings = _prepare_edited_schedule(
+                payload.conditions.model_dump(), payload.schedule.model_dump()
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        # Counted before saving; _list_tournament_matches is defined
+        # with the tournament endpoints below and resolved at call time.
+        matches_count = len(_list_tournament_matches(event_id))
+        saved = _persist_event_schedule(event_id, schedule["conditions"], schedule)
+        return EventSchedule(
+            **saved,
+            warnings=warnings,
+            matches_out_of_sync=matches_count > 0,
+            matches_count=matches_count,
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -6966,6 +7030,615 @@ async def delete_event_schedule(event_id: str, current_user: dict = Depends(requ
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# --- Tournament conduction (KGRA modules) ---
+# Matches generated from the saved schedule, per-match digital
+# checklist, toss / playing XIs, result entry + points table, public
+# tournament page, result-photo parsing, and prepared (gated)
+# notification templates. Pure logic lives in app.tournament; match
+# records are document-shaped and identical on both backends
+# (Postgres JSONB `data` / Firestore `tournament_matches` documents).
+# Notifications are PREPARATION ONLY: status is always "gated" and
+# there is no sending code path — WhatsApp sending needs the user's
+# explicit approval, and the sender is at its free-plan limit until
+# 4 Jan 2027.
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _tournament_actor(current_user: dict) -> str:
+    return (
+        current_user.get("display_name")
+        or current_user.get("email")
+        or current_user.get("uid")
+        or "organiser"
+    )
+
+
+async def _require_tournament_owner(event_id: str, current_user: dict) -> None:
+    if not await check_event_ownership(event_id, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only manage the tournament for events you created",
+        )
+
+
+def _tournament_db_or_503() -> None:
+    if not (_USE_POSTGRES and _pg) and not db:
+        raise HTTPException(status_code=503, detail="Database not available")
+
+
+def _load_saved_schedule_doc(event_id: str):
+    if _USE_POSTGRES and _pg:
+        return _pg.get_event_schedule(event_id)
+    if not db:
+        return None
+    doc = db.collection('event_schedules').document(event_id).get()
+    return doc.to_dict() if doc.exists else None
+
+
+def _load_event_teams(event_id: str) -> list:
+    if _USE_POSTGRES and _pg:
+        return _pg.list_teams(event_id)
+    if not db:
+        return []
+    return [
+        doc.to_dict()
+        for doc in db.collection('teams').where('event_id', '==', event_id).stream()
+    ]
+
+
+def _list_tournament_matches(event_id: str) -> list:
+    if _USE_POSTGRES and _pg:
+        matches = _pg.list_tournament_matches(event_id)
+    elif db:
+        matches = [
+            doc.to_dict()
+            for doc in db.collection('tournament_matches')
+            .where('event_id', '==', event_id)
+            .stream()
+        ]
+    else:
+        matches = []
+    matches = copy.deepcopy(matches)
+    matches.sort(key=lambda m: m.get('match_number') or 0)
+    return matches
+
+
+def _load_tournament_match(event_id: str, match_id: str):
+    if _USE_POSTGRES and _pg:
+        match = _pg.get_tournament_match(event_id, match_id)
+    elif db:
+        doc = db.collection('tournament_matches').document(match_id).get()
+        match = doc.to_dict() if doc.exists else None
+        if match and match.get('event_id') != event_id:
+            match = None
+    else:
+        match = None
+    return copy.deepcopy(match) if match else None
+
+
+def _load_tournament_match_or_404(event_id: str, match_id: str) -> dict:
+    match = _load_tournament_match(event_id, match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    return match
+
+
+def _save_tournament_match(match: dict) -> dict:
+    match['updated_at'] = _now_iso()
+    if _USE_POSTGRES and _pg:
+        return _pg.save_tournament_match(match)
+    _tournament_db_or_503()
+    db.collection('tournament_matches').document(match['id']).set(match)
+    return match
+
+
+def _replace_tournament_matches(event_id: str, matches: list) -> list:
+    if _USE_POSTGRES and _pg:
+        return _pg.replace_tournament_matches(event_id, matches)
+    _tournament_db_or_503()
+    for collection in ('tournament_notifications', 'tournament_matches'):
+        for doc in db.collection(collection).where('event_id', '==', event_id).stream():
+            db.collection(collection).document(doc.id).delete()
+    for match in matches:
+        db.collection('tournament_matches').document(match['id']).set(match)
+    return matches
+
+
+def _load_checklist_template(event_id: str) -> list:
+    if _USE_POSTGRES and _pg:
+        items = _pg.get_checklist_template(event_id)
+    elif db:
+        doc = db.collection('tournament_checklist_templates').document(event_id).get()
+        items = doc.to_dict().get('items') if doc.exists else None
+    else:
+        items = None
+    if items:
+        return copy.deepcopy(items)
+    return _tournament.default_checklist_template()
+
+
+def _save_checklist_template(event_id: str, items: list) -> list:
+    if _USE_POSTGRES and _pg:
+        return _pg.save_checklist_template(event_id, items)
+    _tournament_db_or_503()
+    now = _now_iso()
+    existing = db.collection('tournament_checklist_templates').document(event_id).get()
+    doc = {
+        'id': existing.to_dict().get('id') if existing.exists else str(uuid.uuid4()),
+        'event_id': event_id,
+        'items': items,
+        'created_at': existing.to_dict().get('created_at', now) if existing.exists else now,
+        'updated_at': now,
+    }
+    db.collection('tournament_checklist_templates').document(event_id).set(doc)
+    return items
+
+
+def _list_tournament_notifications(event_id: str) -> list:
+    if _USE_POSTGRES and _pg:
+        notifications = _pg.list_tournament_notifications(event_id)
+    elif db:
+        notifications = [
+            doc.to_dict()
+            for doc in db.collection('tournament_notifications')
+            .where('event_id', '==', event_id)
+            .stream()
+        ]
+    else:
+        notifications = []
+    notifications = copy.deepcopy(notifications)
+    notifications.sort(
+        key=lambda n: (n.get('match_number') or 0, n.get('created_at') or '', n.get('kind') or '')
+    )
+    return notifications
+
+
+def _save_tournament_notifications(event_id: str, notifications: list) -> None:
+    """Store prepared notification templates. PREPARATION ONLY —
+    status stays "gated"; nothing here (or anywhere) sends them."""
+    if _USE_POSTGRES and _pg:
+        _pg.save_tournament_notifications(event_id, notifications)
+        return
+    _tournament_db_or_503()
+    for notif in notifications:
+        ref = db.collection('tournament_notifications').document(notif['id'])
+        existing = ref.get()
+        record = dict(notif)
+        record['event_id'] = event_id
+        if existing.exists:
+            record['created_at'] = existing.to_dict().get(
+                'created_at', notif.get('created_at')
+            )
+        ref.set(record)
+
+
+@api_router.post("/events/{event_id}/matches/generate")
+async def generate_tournament_matches(event_id: str, payload: Optional[GenerateMatchesRequest] = None, current_user: dict = Depends(require_event_organizer)):
+    """Generate one match per fixture from the saved schedule.
+
+    404 if no schedule is saved; 409 if matches already exist and
+    force is not true (force replaces matches and their prepared
+    notification templates). Captain/official reminder templates are
+    prepared (gated) for every match — nothing is sent.
+    """
+    await _require_tournament_owner(event_id, current_user)
+    payload = payload or GenerateMatchesRequest()
+    existing = _list_tournament_matches(event_id)
+    if existing and not payload.force:
+        raise HTTPException(
+            status_code=409,
+            detail="Matches already exist for this event — pass force=true to regenerate",
+        )
+    schedule_doc = _load_saved_schedule_doc(event_id)
+    if not schedule_doc:
+        raise HTTPException(
+            status_code=404,
+            detail="No saved schedule for this event — generate and save a schedule first",
+        )
+    try:
+        matches = _tournament.generate_matches_from_schedule(
+            event_id,
+            schedule_doc,
+            _load_event_teams(event_id),
+            _load_checklist_template(event_id),
+            venue=payload.venue,
+            now=_now_iso(),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _replace_tournament_matches(event_id, matches)
+    now = _now_iso()
+    notifications = []
+    for match in matches:
+        notifications.extend(_tournament.match_generated_notifications(match, now))
+    _save_tournament_notifications(event_id, notifications)
+    return {"matches": matches, "count": len(matches)}
+
+
+@api_router.get("/events/{event_id}/matches")
+async def list_tournament_matches(event_id: str, current_user: dict = Depends(require_event_organizer)):
+    """All matches for the event, sorted by match_number."""
+    await _require_tournament_owner(event_id, current_user)
+    return {"matches": _list_tournament_matches(event_id)}
+
+
+@api_router.get("/events/{event_id}/matches/{match_id}")
+async def get_tournament_match(event_id: str, match_id: str, current_user: dict = Depends(require_event_organizer)):
+    await _require_tournament_owner(event_id, current_user)
+    return _load_tournament_match_or_404(event_id, match_id)
+
+
+@api_router.patch("/events/{event_id}/matches/{match_id}")
+async def patch_tournament_match(event_id: str, match_id: str, payload: MatchPatchRequest, current_user: dict = Depends(require_event_organizer)):
+    """Organiser edit before publishing (time/date/venue/teams);
+    officials are editable anytime."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    fields = payload.model_fields_set
+    fixture_fields = fields & {"start_time", "end_time", "date", "venue", "team_a", "team_b"}
+    if fixture_fields and (match.get('closed_at') or match.get('status') in ('completed', 'abandoned')):
+        raise HTTPException(
+            status_code=409,
+            detail="This match is finished — only officials can still be edited",
+        )
+    if fields & {"team_a", "team_b", "date"} and match.get('status') not in ('scheduled', 'toss'):
+        raise HTTPException(
+            status_code=409,
+            detail="Teams and date can only be edited before the match goes live",
+        )
+    for field in ("start_time", "end_time", "date", "venue", "team_a", "team_b"):
+        if field in fields:
+            match[field] = getattr(payload, field)
+    if fields & {"team_a", "team_b"}:
+        teams = _load_event_teams(event_id)
+        match['team_a_id'] = _tournament.resolve_team_id(match.get('team_a'), teams)
+        match['team_b_id'] = _tournament.resolve_team_id(match.get('team_b'), teams)
+    if payload.officials is not None:
+        # Merge over the full role set so records made before the
+        # commentator/streaming/photographer roles existed gain those
+        # keys (missing = unassigned) without losing existing names.
+        officials = {
+            **_tournament.empty_officials(),
+            **(match.get('officials') or {}),
+        }
+        for field in payload.officials.model_fields_set:
+            officials[field] = getattr(payload.officials, field)
+        match['officials'] = officials
+    saved = _save_tournament_match(match)
+    if payload.officials is not None:
+        # Refresh the prepared (gated) official reminder so its
+        # recipients carry the newly assigned names. Nothing sends.
+        _save_tournament_notifications(
+            event_id,
+            [_tournament.official_reminder_notification(saved, _now_iso())],
+        )
+    return saved
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/toss")
+async def record_match_toss(event_id: str, match_id: str, payload: TossRequest, current_user: dict = Depends(require_event_organizer)):
+    """Record the toss: status scheduled -> toss, checklist item
+    toss_done auto-ticked with who/when, toss template prepared."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if payload.decision not in ("bat", "bowl"):
+        raise HTTPException(status_code=400, detail="decision must be 'bat' or 'bowl'")
+    if payload.winner not in (match.get('team_a'), match.get('team_b')):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Toss winner must be {match.get('team_a')} or {match.get('team_b')}",
+        )
+    if match.get('status') not in ('scheduled', 'toss'):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Toss cannot be recorded while the match is '{match.get('status')}'",
+        )
+    now = _now_iso()
+    match['toss'] = {
+        "winner": payload.winner,
+        "decision": payload.decision,
+        "recorded_by": payload.recorded_by,
+        "recorded_at": now,
+    }
+    match['status'] = 'toss'
+    _tournament.tick_checklist_item(match, 'toss_done', payload.recorded_by, now)
+    saved = _save_tournament_match(match)
+    _save_tournament_notifications(
+        event_id, [_tournament.toss_notification(saved, _now_iso())]
+    )
+    return saved
+
+
+@api_router.put("/events/{event_id}/matches/{match_id}/playing-xi")
+async def set_match_playing_xi(event_id: str, match_id: str, payload: PlayingXIRequest, current_user: dict = Depends(require_event_organizer)):
+    """Submit/lock one side's playing XI. When both sides are locked
+    the playing_xis_locked checklist item auto-ticks."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if payload.side not in ("team_a", "team_b"):
+        raise HTTPException(status_code=400, detail="side must be 'team_a' or 'team_b'")
+    if match.get('closed_at') or match.get('status') in ('completed', 'abandoned'):
+        raise HTTPException(status_code=409, detail="This match is finished")
+    players = []
+    for player in payload.players:
+        name = (player.name or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Every player needs a name")
+        players.append({"id": player.id, "name": name})
+    now = _now_iso()
+    locked_by = payload.locked_by or _tournament_actor(current_user)
+    xi = match.get('playing_xi') or {
+        "team_a": {"players": [], "locked": False, "locked_by": None, "locked_at": None},
+        "team_b": {"players": [], "locked": False, "locked_by": None, "locked_at": None},
+    }
+    xi[payload.side] = {
+        "players": players,
+        "locked": bool(payload.locked),
+        "locked_by": locked_by if payload.locked else None,
+        "locked_at": now if payload.locked else None,
+    }
+    match['playing_xi'] = xi
+    if xi['team_a'].get('locked') and xi['team_b'].get('locked'):
+        _tournament.tick_checklist_item(match, 'playing_xis_locked', locked_by, now)
+    else:
+        _tournament.untick_checklist_item(match, 'playing_xis_locked')
+    return _save_tournament_match(match)
+
+
+@api_router.get("/events/{event_id}/checklist-template")
+async def get_checklist_template(event_id: str, current_user: dict = Depends(require_event_organizer)):
+    """The event's checklist template (KGRA default if none saved)."""
+    await _require_tournament_owner(event_id, current_user)
+    return {"items": _load_checklist_template(event_id)}
+
+
+@api_router.put("/events/{event_id}/checklist-template")
+async def put_checklist_template(event_id: str, payload: ChecklistTemplateRequest, current_user: dict = Depends(require_event_organizer)):
+    """Save the per-event checklist template. Matches already
+    generated keep the checklist they were instantiated with."""
+    await _require_tournament_owner(event_id, current_user)
+    try:
+        items = _tournament.normalise_checklist_template(
+            [item.model_dump() for item in payload.items]
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"items": _save_checklist_template(event_id, items)}
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/checklist/{item_key}/tick")
+async def tick_match_checklist_item(event_id: str, match_id: str, item_key: str, payload: ChecklistTickRequest, current_user: dict = Depends(require_event_organizer)):
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if not _tournament.tick_checklist_item(
+        match, item_key, payload.ticked_by, _now_iso(), note=payload.note
+    ):
+        raise HTTPException(status_code=404, detail=f"Checklist item '{item_key}' not found")
+    return _save_tournament_match(match)
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/checklist/{item_key}/untick")
+async def untick_match_checklist_item(event_id: str, match_id: str, item_key: str, current_user: dict = Depends(require_event_organizer)):
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if not _tournament.untick_checklist_item(match, item_key):
+        raise HTTPException(status_code=404, detail=f"Checklist item '{item_key}' not found")
+    return _save_tournament_match(match)
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/status")
+async def set_match_status(event_id: str, match_id: str, payload: MatchStatusRequest, current_user: dict = Depends(require_event_organizer)):
+    """Manual status move with transition validation (a completed
+    match cannot go back; abandoned only from scheduled/toss/live)."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if payload.status not in _tournament.MATCH_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown match status '{payload.status}'",
+        )
+    try:
+        _tournament.validate_status_transition(match.get('status'), payload.status)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    match['status'] = payload.status
+    return _save_tournament_match(match)
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/result")
+async def record_match_result(event_id: str, match_id: str, payload: MatchResultRequest, current_user: dict = Depends(require_event_organizer)):
+    """Enter the result summary: winner, margin and points are
+    computed, result_entered auto-ticks, status -> completed, and a
+    result-broadcast template is prepared (gated, not sent)."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if match.get('closed_at'):
+        raise HTTPException(status_code=409, detail="This match is closed")
+    if match.get('status') == 'abandoned':
+        raise HTTPException(status_code=409, detail="This match was abandoned")
+    try:
+        innings, result = _tournament.compute_result(
+            match,
+            [entry.model_dump() for entry in payload.innings],
+            outcome=payload.outcome,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    match['innings'] = innings
+    match['result'] = result
+    match['status'] = 'completed'
+    fields = payload.model_fields_set
+    if 'man_of_match' in fields:
+        match['man_of_match'] = payload.man_of_match
+    if 'top_batter' in fields:
+        match['top_batter'] = payload.top_batter.model_dump() if payload.top_batter else None
+    if 'top_bowler' in fields:
+        match['top_bowler'] = payload.top_bowler.model_dump() if payload.top_bowler else None
+    if 'result_photo_url' in fields and payload.result_photo_url:
+        match['result_photo_url'] = payload.result_photo_url
+    now = _now_iso()
+    actor = _tournament_actor(current_user)
+    _tournament.tick_checklist_item(match, 'result_entered', actor, now)
+    if match.get('man_of_match'):
+        _tournament.tick_checklist_item(match, 'man_of_match_recorded', actor, now)
+    saved = _save_tournament_match(match)
+    _save_tournament_notifications(
+        event_id, [_tournament.result_notification(saved, _now_iso())]
+    )
+    return saved
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/abandon")
+async def abandon_match(event_id: str, match_id: str, payload: Optional[MatchAbandonRequest] = None, current_user: dict = Depends(require_event_organizer)):
+    """Abandon the match: 1 point each, counts in the table."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if match.get('status') == 'abandoned':
+        return match
+    if match.get('closed_at') or match.get('status') == 'completed':
+        raise HTTPException(status_code=409, detail="This match is already completed")
+    payload = payload or MatchAbandonRequest()
+    match['status'] = 'abandoned'
+    match['result'] = _tournament.abandoned_result(payload.reason)
+    _tournament.tick_checklist_item(
+        match, 'result_entered', _tournament_actor(current_user), _now_iso()
+    )
+    saved = _save_tournament_match(match)
+    _save_tournament_notifications(
+        event_id, [_tournament.result_notification(saved, _now_iso())]
+    )
+    return saved
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/close")
+async def close_match(event_id: str, match_id: str, current_user: dict = Depends(require_event_organizer)):
+    """Close the match — refused with 409 and the remaining items
+    until every checklist item is ticked. That log is the audit
+    trail if a result is disputed."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if match.get('closed_at'):
+        return match
+    remaining = _tournament.remaining_checklist_items(match)
+    if remaining:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Match cannot close until every checklist item is ticked",
+                "remaining": [
+                    {
+                        "key": item.get('key'),
+                        "section": item.get('section'),
+                        "label": item.get('label'),
+                    }
+                    for item in remaining
+                ],
+            },
+        )
+    match['closed_at'] = _now_iso()
+    return _save_tournament_match(match)
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/result/parse-photo")
+async def parse_match_result_photo(event_id: str, match_id: str, file: UploadFile = File(...), current_user: dict = Depends(require_event_organizer)):
+    """Parse a CricHeroes match-summary photo via Groq vision.
+
+    The photo is stored on the match (result_photo_url) and the raw
+    parse kept as an audit trail (result_photo_parsed); a result is
+    NEVER saved here — the organiser confirms through the result
+    endpoint. Partial extraction returns nulls + notes. Provider
+    failure is 502 with the photo still stored where possible; no
+    GROQ_API_KEY is a clear not-configured error (manual entry still
+    works).
+    """
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded photo is empty")
+    if len(image_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Photo is too large (10 MB maximum)")
+    content_type = file.content_type or "image/jpeg"
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Upload an image of the match summary")
+
+    notes = []
+    data_uri = (
+        f"data:{content_type};base64,"
+        + base64.b64encode(image_bytes).decode("ascii")
+    )
+    photo_url = None
+    try:
+        photo_url = upload_data_uri_to_cloudinary(data_uri, folder='match_results')
+    except Exception as e:
+        logger.warning(f"Result photo storage failed: {e}")
+        photo_url = None
+    if photo_url:
+        match['result_photo_url'] = photo_url
+    else:
+        notes.append(
+            "Photo could not be stored (Cloudinary unavailable) — "
+            "the parse still ran; result_photo_url was left unchanged"
+        )
+    # Photo stored before parsing, so a parse failure still keeps it.
+    _save_tournament_match(match)
+
+    try:
+        outcome = _parse_result_photo(image_bytes, content_type)
+    except _ResultPhotoNotConfiguredError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        )
+    except _ResultPhotoParseError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    match['result_photo_parsed'] = outcome['parsed']
+    _save_tournament_match(match)
+    return {
+        "parsed": outcome['parsed'],
+        "photo_url": match.get('result_photo_url'),
+        "notes": notes + list(outcome.get('notes') or []),
+    }
+
+
+@api_router.get("/events/{event_id}/points-table")
+async def get_points_table(event_id: str, current_user: dict = Depends(require_event_organizer)):
+    await _require_tournament_owner(event_id, current_user)
+    return _tournament.compute_points_table(_list_tournament_matches(event_id))
+
+
+@api_router.get("/events/{event_id}/tournament")
+async def get_public_tournament(event_id: str):
+    """PUBLIC tournament page data — fixtures, points table, results
+    and top performers. No auth: this is the page the league shares."""
+    event = _load_event_dict(event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+    matches = _list_tournament_matches(event_id)
+    return {
+        "event": {"id": event.get('id') or event_id, "name": event.get('name')},
+        "matches": matches,
+        "points_table": _tournament.compute_points_table(matches),
+        "top_performers": _tournament.compute_top_performers(matches),
+    }
+
+
+@api_router.get("/events/{event_id}/notifications")
+async def list_tournament_notifications(event_id: str, current_user: dict = Depends(require_event_organizer)):
+    """Prepared notification templates. PREPARATION ONLY: every
+    record is status "gated" and nothing sends them."""
+    await _require_tournament_owner(event_id, current_user)
+    notifications = _list_tournament_notifications(event_id)
+    # event_id is storage bookkeeping on Firestore records; the
+    # contract shape does not carry it.
+    for notif in notifications:
+        notif.pop('event_id', None)
+    return {"notifications": notifications}
+
 
 @api_router.get("/analytics/event/{event_id}", response_model=AuctionAnalytics)
 async def get_event_analytics(event_id: str):

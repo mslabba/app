@@ -50,6 +50,9 @@ from app.models import (
     PublicTeamToken,
     Sponsor,
     Team,
+    TournamentChecklistTemplate,
+    TournamentMatch,
+    TournamentNotification,
     User,
     Voucher,
 )
@@ -1533,6 +1536,174 @@ def delete_event_schedule(event_id: str) -> None:
             raise ValueError("Schedule not found")
         s.delete(row)
         s.commit()
+
+
+
+# --- Tournament conduction (KGRA modules) ---
+# Match / notification records are document-shaped: the full record
+# lives in the JSONB `data` column, identical to the Firestore
+# document, so both backends return exactly the same shape.
+
+def list_tournament_matches(event_id: str) -> list[dict[str, Any]]:
+    with _session() as s:
+        rows = s.scalars(
+            select(TournamentMatch)
+            .where(TournamentMatch.event_id == event_id)
+            .order_by(TournamentMatch.match_number)
+        ).all()
+        return [dict(r.data or {}) for r in rows]
+
+
+def get_tournament_match(event_id: str, match_id: str) -> Optional[dict[str, Any]]:
+    with _session() as s:
+        row = s.get(TournamentMatch, match_id)
+        if not row or row.event_id != event_id:
+            return None
+        return dict(row.data or {})
+
+
+def save_tournament_match(match: dict[str, Any]) -> dict[str, Any]:
+    """Upsert one match record (keyed by match id)."""
+    now = datetime.now(timezone.utc)
+    with _session() as s:
+        row = s.get(TournamentMatch, match["id"])
+        if row is None:
+            row = TournamentMatch(
+                id=match["id"],
+                event_id=match["event_id"],
+                match_number=match.get("match_number") or 0,
+                status=match.get("status") or "scheduled",
+                data=match,
+                created_at=now,
+                updated_at=now,
+            )
+            s.add(row)
+        else:
+            row.match_number = match.get("match_number") or row.match_number
+            row.status = match.get("status") or row.status
+            row.data = match
+            row.updated_at = now
+        s.commit()
+        return dict(match)
+
+
+def replace_tournament_matches(
+    event_id: str, matches: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Replace all of an event's matches (force regeneration).
+
+    Prepared notification templates for the old fixtures go too —
+    they name matches that no longer exist.
+    """
+    now = datetime.now(timezone.utc)
+    with _session() as s:
+        for row in s.scalars(
+            select(TournamentNotification).where(
+                TournamentNotification.event_id == event_id
+            )
+        ).all():
+            s.delete(row)
+        for row in s.scalars(
+            select(TournamentMatch).where(TournamentMatch.event_id == event_id)
+        ).all():
+            s.delete(row)
+        s.flush()
+        for match in matches:
+            s.add(
+                TournamentMatch(
+                    id=match["id"],
+                    event_id=event_id,
+                    match_number=match.get("match_number") or 0,
+                    status=match.get("status") or "scheduled",
+                    data=match,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        s.commit()
+        return [dict(m) for m in matches]
+
+
+def get_checklist_template(event_id: str) -> Optional[list[dict[str, Any]]]:
+    with _session() as s:
+        row = s.scalars(
+            select(TournamentChecklistTemplate).where(
+                TournamentChecklistTemplate.event_id == event_id
+            )
+        ).first()
+        return list(row.items or []) if row else None
+
+
+def save_checklist_template(
+    event_id: str, items: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    now = datetime.now(timezone.utc)
+    with _session() as s:
+        row = s.scalars(
+            select(TournamentChecklistTemplate).where(
+                TournamentChecklistTemplate.event_id == event_id
+            )
+        ).first()
+        if row is None:
+            row = TournamentChecklistTemplate(
+                id=str(uuid.uuid4()),
+                event_id=event_id,
+                items=items,
+                created_at=now,
+                updated_at=now,
+            )
+            s.add(row)
+        else:
+            row.items = items
+            row.updated_at = now
+        s.commit()
+        return list(items)
+
+
+def list_tournament_notifications(event_id: str) -> list[dict[str, Any]]:
+    with _session() as s:
+        rows = s.scalars(
+            select(TournamentNotification)
+            .where(TournamentNotification.event_id == event_id)
+            .order_by(TournamentNotification.created_at)
+        ).all()
+        return [dict(r.data or {}) for r in rows]
+
+
+def save_tournament_notifications(
+    event_id: str, notifications: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Upsert prepared notification templates (deterministic ids, so
+    re-recording a toss/result updates the one template).
+
+    PREPARATION ONLY — status is always "gated"; nothing sends these.
+    """
+    now = datetime.now(timezone.utc)
+    with _session() as s:
+        for notif in notifications:
+            row = s.get(TournamentNotification, notif["id"])
+            if row is None:
+                s.add(
+                    TournamentNotification(
+                        id=notif["id"],
+                        event_id=event_id,
+                        match_id=notif.get("match_id"),
+                        kind=notif.get("kind") or "",
+                        data=notif,
+                        created_at=now,
+                    )
+                )
+            else:
+                # Keep the original created_at in the stored record.
+                merged = dict(notif)
+                merged["created_at"] = (row.data or {}).get(
+                    "created_at", notif.get("created_at")
+                )
+                row.match_id = notif.get("match_id")
+                row.kind = notif.get("kind") or row.kind
+                row.data = merged
+        s.commit()
+        return [dict(n) for n in notifications]
 
 
 def get_payment(order_id: str) -> Optional[dict[str, Any]]:

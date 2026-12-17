@@ -693,6 +693,7 @@ class ScheduleMatch(BaseModel):
     overs: int
     start_time: Optional[str] = None  # HH:MM, when a day window is given
     end_time: Optional[str] = None  # HH:MM
+    venue: Optional[str] = None  # organiser-edited fixtures may set one
 
 class ScheduleDay(BaseModel):
     day: int
@@ -708,6 +709,12 @@ class SaveScheduleRequest(BaseModel):
     conditions: ScheduleConditions
     schedule: GeneratedSchedule
 
+# Organiser-edited schedule (PUT /events/{id}/schedule): same payload
+# shape, but the fixtures may diverge from the conditions — structural
+# problems are refused, condition breaches return as warnings.
+class UpdateScheduleRequest(SaveScheduleRequest):
+    pass
+
 class EventSchedule(BaseModel):
     id: str
     event_id: str
@@ -715,6 +722,14 @@ class EventSchedule(BaseModel):
     schedule: GeneratedSchedule
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    # Set on the edited-save (PUT) response only: soft-condition
+    # warnings the organiser's edit introduced, and whether matches
+    # already generated from the previous schedule now disagree with
+    # it (they are never rewritten silently — regenerate from the
+    # matches board).
+    warnings: List[str] = []
+    matches_out_of_sync: bool = False
+    matches_count: int = 0
 
 class InterpretScheduleRequest(BaseModel):
     text: str
@@ -726,6 +741,85 @@ class GenerateAIScheduleResponse(BaseModel):
     schedule: GeneratedSchedule
     generated_by: str  # "ai" | "deterministic-fallback"
     notes: List[str] = []
+
+# Tournament conduction request models (KGRA modules). Match records
+# themselves are document-shaped dicts (see app.tournament), returned
+# as-is so Postgres JSONB and Firestore documents stay identical.
+class GenerateMatchesRequest(BaseModel):
+    venue: Optional[str] = None
+    force: bool = False
+
+class MatchOfficials(BaseModel):
+    umpire1: Optional[str] = None
+    umpire2: Optional[str] = None
+    scorer: Optional[str] = None
+    commentator: Optional[str] = None
+    streaming_operator: Optional[str] = None
+    photographer: Optional[str] = None
+
+class MatchPatchRequest(BaseModel):
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    date: Optional[str] = None
+    venue: Optional[str] = None
+    team_a: Optional[str] = None
+    team_b: Optional[str] = None
+    officials: Optional[MatchOfficials] = None
+
+class TossRequest(BaseModel):
+    winner: str
+    decision: str  # "bat" | "bowl"
+    recorded_by: str
+
+class PlayingXIPlayer(BaseModel):
+    id: Optional[str] = None
+    name: str
+
+class PlayingXIRequest(BaseModel):
+    side: str  # "team_a" | "team_b"
+    players: List[PlayingXIPlayer] = []
+    locked: bool = False
+    locked_by: Optional[str] = None
+
+class ChecklistTemplateItem(BaseModel):
+    key: str
+    section: str
+    label: str
+
+class ChecklistTemplateRequest(BaseModel):
+    items: List[ChecklistTemplateItem]
+
+class ChecklistTickRequest(BaseModel):
+    ticked_by: str
+    note: Optional[str] = None
+
+class MatchStatusRequest(BaseModel):
+    status: str  # scheduled | toss | live | completed | abandoned
+
+class InningsInput(BaseModel):
+    team: str
+    runs: int
+    wickets: int
+    overs: Union[int, float, str]  # cricket notation: 11.3 = 11 ov 3 balls
+
+class TopBatterInput(BaseModel):
+    name: str
+    runs: int
+
+class TopBowlerInput(BaseModel):
+    name: str
+    wickets: int
+
+class MatchResultRequest(BaseModel):
+    innings: List[InningsInput] = []
+    outcome: Optional[str] = None  # "win" | "tie" | "no_result"
+    man_of_match: Optional[str] = None
+    top_batter: Optional[TopBatterInput] = None
+    top_bowler: Optional[TopBowlerInput] = None
+    result_photo_url: Optional[str] = None
+
+class MatchAbandonRequest(BaseModel):
+    reason: Optional[str] = None
 
 # Analytics Models
 class TeamAnalytics(BaseModel):
