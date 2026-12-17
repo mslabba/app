@@ -753,6 +753,9 @@ class MatchOfficials(BaseModel):
     umpire1: Optional[str] = None
     umpire2: Optional[str] = None
     scorer: Optional[str] = None
+    commentator: Optional[str] = None
+    streaming_operator: Optional[str] = None
+    photographer: Optional[str] = None
 
 class MatchPatchRequest(BaseModel):
     start_time: Optional[str] = None

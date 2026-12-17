@@ -274,13 +274,41 @@ export function tossSummary(match) {
   return `${toss.winner} won the toss and chose to ${decision}${who ? ` · ${who}` : ''}`;
 }
 
+/**
+ * Per-match officials the organiser assigns by name. Records made
+ * before commentator/streaming/photographer existed simply lack
+ * those keys — a missing key is unassigned and renders nothing.
+ */
+export const OFFICIAL_ROLES = [
+  { key: 'umpire1', label: 'Umpire 1' },
+  { key: 'umpire2', label: 'Umpire 2' },
+  { key: 'scorer', label: 'Scorer' },
+  { key: 'commentator', label: 'Commentator' },
+  { key: 'streaming_operator', label: 'Live streaming' },
+  { key: 'photographer', label: 'Photographer' },
+];
+
 export function officialsSummary(match) {
   const o = match?.officials || {};
-  const parts = [];
-  if (o.umpire1) parts.push(`Umpire 1: ${o.umpire1}`);
-  if (o.umpire2) parts.push(`Umpire 2: ${o.umpire2}`);
-  if (o.scorer) parts.push(`Scorer: ${o.scorer}`);
-  return parts.join(' · ');
+  return OFFICIAL_ROLES.filter(({ key }) => o[key])
+    .map(({ key, label }) => `${label}: ${o[key]}`)
+    .join(' · ');
+}
+
+/** Officials form state from a match (missing roles start blank). */
+export function officialsFormFromMatch(match) {
+  const o = match?.officials || {};
+  return Object.fromEntries(OFFICIAL_ROLES.map(({ key }) => [key, o[key] || '']));
+}
+
+/** Officials payload for the match PATCH (blank name = unassigned). */
+export function buildOfficialsPayload(form) {
+  return Object.fromEntries(
+    OFFICIAL_ROLES.map(({ key }) => {
+      const value = typeof form?.[key] === 'string' ? form[key].trim() : form?.[key];
+      return [key, value || null];
+    })
+  );
 }
 
 /* ------------------------------------------------------------------ */

@@ -84,7 +84,7 @@ export default function PublicTournament() {
                 <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-white/50">
                   {live ? '● Live now' : 'Next up'}
                 </h2>
-                <MatchCard match={featured} highlight={!live} showChecklist={false} />
+                <MatchCard match={featured} highlight={!live} showChecklist={false} showOfficials />
                 {latestResult && latestResult.id !== featured.id && (
                   <p className="mt-3 text-center text-sm text-white/70">
                     Latest result: <span className="font-semibold text-white">{resultSummary(latestResult)}</span>
@@ -110,7 +110,7 @@ export default function PublicTournament() {
                     </h3>
                     <div className="space-y-3">
                       {group.matches.map((match) => (
-                        <MatchCard key={match.id} match={match} showChecklist={false} />
+                        <MatchCard key={match.id} match={match} showChecklist={false} showOfficials />
                       ))}
                     </div>
                   </div>

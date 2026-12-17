@@ -7298,11 +7298,25 @@ async def patch_tournament_match(event_id: str, match_id: str, payload: MatchPat
         match['team_a_id'] = _tournament.resolve_team_id(match.get('team_a'), teams)
         match['team_b_id'] = _tournament.resolve_team_id(match.get('team_b'), teams)
     if payload.officials is not None:
-        officials = match.get('officials') or {"umpire1": None, "umpire2": None, "scorer": None}
+        # Merge over the full role set so records made before the
+        # commentator/streaming/photographer roles existed gain those
+        # keys (missing = unassigned) without losing existing names.
+        officials = {
+            **_tournament.empty_officials(),
+            **(match.get('officials') or {}),
+        }
         for field in payload.officials.model_fields_set:
             officials[field] = getattr(payload.officials, field)
         match['officials'] = officials
-    return _save_tournament_match(match)
+    saved = _save_tournament_match(match)
+    if payload.officials is not None:
+        # Refresh the prepared (gated) official reminder so its
+        # recipients carry the newly assigned names. Nothing sends.
+        _save_tournament_notifications(
+            event_id,
+            [_tournament.official_reminder_notification(saved, _now_iso())],
+        )
+    return saved
 
 
 @api_router.post("/events/{event_id}/matches/{match_id}/toss")

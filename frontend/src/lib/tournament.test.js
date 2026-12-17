@@ -11,7 +11,10 @@ import {
   groupMatchesByDay,
   isValidOvers,
   nextMatch,
+  buildOfficialsPayload,
   normalizeTopPerformers,
+  officialsFormFromMatch,
+  officialsSummary,
   oversError,
   parseOvers,
   resultFormFromMatch,
@@ -392,5 +395,63 @@ describe('top performers normalisation', () => {
     expect(tp.bowlers).toEqual([{ name: 'B', team: 'Pelee', value: 7 }]);
     expect(tp.manOfMatch).toEqual([{ name: 'A', team: '', value: 2 }]);
     expect(normalizeTopPerformers(null)).toEqual({ batters: [], bowlers: [], manOfMatch: [] });
+  });
+});
+
+describe('officials assignment', () => {
+  const officials = {
+    umpire1: 'Ump One',
+    umpire2: 'Ump Two',
+    scorer: 'Scorer One',
+    commentator: 'Commentary One',
+    streaming_operator: 'Streaming One',
+    photographer: 'Photo One',
+  };
+
+  it('summarises every assigned role, skipping unassigned ones', () => {
+    expect(officialsSummary({ officials })).toBe(
+      'Umpire 1: Ump One · Umpire 2: Ump Two · Scorer: Scorer One · ' +
+        'Commentator: Commentary One · Live streaming: Streaming One · ' +
+        'Photographer: Photo One'
+    );
+    expect(officialsSummary({ officials: { umpire1: 'Ump One' } })).toBe(
+      'Umpire 1: Ump One'
+    );
+    expect(officialsSummary({ officials: {} })).toBe('');
+    expect(officialsSummary({})).toBe('');
+    expect(officialsSummary(null)).toBe('');
+  });
+
+  it('treats old-shape records (no new role keys) as unassigned', () => {
+    const old = { officials: { umpire1: 'Old Ump', umpire2: null, scorer: 'Old Scorer' } };
+    expect(officialsSummary(old)).toBe('Umpire 1: Old Ump · Scorer: Old Scorer');
+    expect(officialsFormFromMatch(old)).toEqual({
+      umpire1: 'Old Ump',
+      umpire2: '',
+      scorer: 'Old Scorer',
+      commentator: '',
+      streaming_operator: '',
+      photographer: '',
+    });
+  });
+
+  it('builds the save payload, trimming names and clearing blanks', () => {
+    expect(
+      buildOfficialsPayload({
+        umpire1: '  Ump One ',
+        umpire2: '',
+        scorer: 'Scorer One',
+        commentator: 'Commentary One',
+        streaming_operator: 'Streaming One',
+        photographer: '   ',
+      })
+    ).toEqual({
+      umpire1: 'Ump One',
+      umpire2: null,
+      scorer: 'Scorer One',
+      commentator: 'Commentary One',
+      streaming_operator: 'Streaming One',
+      photographer: null,
+    });
   });
 });

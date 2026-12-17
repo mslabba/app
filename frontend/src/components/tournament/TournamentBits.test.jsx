@@ -34,7 +34,7 @@ const MATCH = {
   team_a: 'Pitavo',
   team_b: 'Figleaves',
   status: 'live',
-  checklist: Array.from({ length: 13 }, (_, i) => ({
+  checklist: Array.from({ length: 16 }, (_, i) => ({
     key: `item-${i}`,
     section: 'Pre-match',
     label: `Item ${i + 1}`,
@@ -51,15 +51,15 @@ describe('StatusBadge', () => {
 });
 
 describe('ChecklistProgress', () => {
-  it('shows x/13 progress', () => {
+  it('shows x/16 progress', () => {
     const html = renderToStaticMarkup(<ChecklistProgress match={MATCH} />);
-    expect(html).toContain('Checklist 8/13');
-    expect(html).toContain('62%');
+    expect(html).toContain('Checklist 8/16');
+    expect(html).toContain('50%');
   });
 
   it('marks a complete checklist', () => {
     const done = { ...MATCH, checklist: MATCH.checklist.map((i) => ({ ...i, done: true })) };
-    expect(renderToStaticMarkup(<ChecklistProgress match={done} />)).toContain('13/13 ✓');
+    expect(renderToStaticMarkup(<ChecklistProgress match={done} />)).toContain('16/16 ✓');
   });
 });
 
@@ -72,8 +72,43 @@ describe('MatchCard', () => {
     expect(html).toContain('Figleaves');
     expect(html).toContain('Match 5');
     expect(html).toContain('Next match');
-    expect(html).toContain('Checklist 8/13');
+    expect(html).toContain('Checklist 8/16');
     expect(html).toContain('/admin/events/e1/matches/m5');
+  });
+
+  it('shows assigned officials incl. commentator, streaming and photographer', () => {
+    const html = renderToStaticMarkup(
+      <MatchCard
+        match={{
+          ...MATCH,
+          officials: {
+            umpire1: 'Ump One',
+            scorer: 'Scorer One',
+            commentator: 'Commentary One',
+            streaming_operator: 'Streaming One',
+            photographer: 'Photo One',
+          },
+        }}
+        showOfficials
+        showChecklist={false}
+      />
+    );
+    expect(html).toContain('Umpire 1: Ump One');
+    expect(html).toContain('Scorer: Scorer One');
+    expect(html).toContain('Commentator: Commentary One');
+    expect(html).toContain('Live streaming: Streaming One');
+    expect(html).toContain('Photographer: Photo One');
+    // Unassigned roles render no blank label.
+    expect(html).not.toContain('Umpire 2:');
+  });
+
+  it('renders no officials line when none are assigned (old-shape record)', () => {
+    const html = renderToStaticMarkup(
+      <MatchCard match={{ ...MATCH, officials: {} }} showOfficials showChecklist={false} />
+    );
+    expect(html).not.toContain('Umpire');
+    expect(html).not.toContain('Commentator');
+    expect(html).not.toContain('Photographer');
   });
 
   it('shows the result summary on a completed match', () => {

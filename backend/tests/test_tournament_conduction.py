@@ -235,8 +235,21 @@ def test_matches_generated_from_saved_schedule_and_listed_back(scenario):
     assert first["status"] == "scheduled"
     assert first["team_a_id"] == scenario["team_ids"][first["team_a"]]
     assert first["team_b_id"] == scenario["team_ids"][first["team_b"]]
-    assert len(first["checklist"]) == 13
+    assert len(first["checklist"]) == 16
     assert all(not i["done"] for i in first["checklist"])
+    pre_match = [i["label"] for i in first["checklist"] if i["section"] == "Pre-match"]
+    assert "Umpires and scorer present" in pre_match
+    assert "Live streaming setup ready" in pre_match
+    assert "Commentary ready" in pre_match
+    assert "Photographer present" in pre_match
+    assert first["officials"] == {
+        "umpire1": None,
+        "umpire2": None,
+        "scorer": None,
+        "commentator": None,
+        "streaming_operator": None,
+        "photographer": None,
+    }
 
     finals = [m for m in listed if m["stage"] == "final"]
     assert len(finals) == 2
@@ -292,7 +305,13 @@ def test_patch_officials_and_final_teams(scenario):
             MatchPatchRequest(
                 team_a="Pro A",
                 team_b="Pro B",
-                officials=MatchOfficials(umpire1="Ump One", scorer="Scorer One"),
+                officials=MatchOfficials(
+                    umpire1="Ump One",
+                    scorer="Scorer One",
+                    commentator="Commentary One",
+                    streaming_operator="Streaming One",
+                    photographer="Photo One",
+                ),
             ),
             USER,
         )
@@ -302,6 +321,73 @@ def test_patch_officials_and_final_teams(scenario):
         "umpire1": "Ump One",
         "umpire2": None,
         "scorer": "Scorer One",
+        "commentator": "Commentary One",
+        "streaming_operator": "Streaming One",
+        "photographer": "Photo One",
+    }
+    # Read back through the handler, and on the public page payload.
+    read_back = _run(server.get_tournament_match(event_id, final["id"], USER))
+    assert read_back["officials"] == patched["officials"]
+    public = _run(server.get_public_tournament(event_id))
+    public_final = next(m for m in public["matches"] if m["id"] == final["id"])
+    assert public_final["officials"]["commentator"] == "Commentary One"
+    assert public_final["officials"]["streaming_operator"] == "Streaming One"
+    assert public_final["officials"]["photographer"] == "Photo One"
+    # The prepared (gated) official reminder now names the new roles.
+    notifications = _run(server.list_tournament_notifications(event_id, USER))[
+        "notifications"
+    ]
+    reminder = next(
+        n
+        for n in notifications
+        if n["kind"] == "official_reminder" and n["match_id"] == final["id"]
+    )
+    assert reminder["status"] == "gated"
+    assert reminder["recipients"] == [
+        "Ump One",
+        "Umpire 2",
+        "Scorer One",
+        "Commentary One",
+        "Streaming One",
+        "Photo One",
+    ]
+
+
+def test_old_shape_officials_record_still_loads_and_patches(scenario):
+    """Matches stored before the new roles existed lack those keys:
+    they load as unassigned and a patch preserves existing names."""
+    event_id = scenario["event_id"]
+    match = _match(scenario, 1)
+    stored = scenario["db"].collection("tournament_matches")._docs[match["id"]]
+    stored["officials"] = {
+        "umpire1": "Old Ump",
+        "umpire2": None,
+        "scorer": "Old Scorer",
+    }
+
+    loaded = _run(server.get_tournament_match(event_id, match["id"], USER))
+    assert loaded["officials"]["umpire1"] == "Old Ump"
+    assert loaded["officials"].get("commentator") is None
+    public = _run(server.get_public_tournament(event_id))
+    assert next(m for m in public["matches"] if m["id"] == match["id"])
+
+    patched = _run(
+        server.patch_tournament_match(
+            event_id,
+            match["id"],
+            MatchPatchRequest(
+                officials=MatchOfficials(photographer="New Photo")
+            ),
+            USER,
+        )
+    )
+    assert patched["officials"] == {
+        "umpire1": "Old Ump",
+        "umpire2": None,
+        "scorer": "Old Scorer",
+        "commentator": None,
+        "streaming_operator": None,
+        "photographer": "New Photo",
     }
 
 
@@ -563,13 +649,18 @@ def test_full_match_walk_toss_xi_checklist_result_close(scenario):
     assert _checklist_item(match, "result_entered")["done"] is True
     assert _checklist_item(match, "man_of_match_recorded")["done"] is True
 
-    # Close is refused with the remaining items until all 13 are ticked.
+    # Close is refused with the remaining items until all 16 are ticked.
     with pytest.raises(HTTPException) as exc:
         _run(server.close_match(event_id, match_id, USER))
     assert exc.value.status_code == 409
     remaining = exc.value.detail["remaining"]
     remaining_keys = {r["key"] for r in remaining}
     assert "scorecard_signed_off" in remaining_keys
+    assert {
+        "live_streaming_ready",
+        "commentary_ready",
+        "photographer_present",
+    } <= remaining_keys
     assert "toss_done" not in remaining_keys
     assert all(r["label"] for r in remaining)
 
@@ -714,6 +805,15 @@ def test_notifications_are_prepared_gated_templates_only(scenario):
     captain = next(n for n in notifications if n["kind"] == "captain_report_reminder")
     assert "30 minutes before" in captain["message"]
     assert len(captain["recipients"]) == 2
+    official = next(n for n in notifications if n["kind"] == "official_reminder")
+    assert official["recipients"] == [
+        "Umpire 1",
+        "Umpire 2",
+        "Scorer",
+        "Commentator",
+        "Live streaming operator",
+        "Photographer",
+    ]
 
     match = _match(scenario, 1)
     _run(
@@ -748,7 +848,12 @@ def test_notifications_are_prepared_gated_templates_only(scenario):
 def test_checklist_template_default_and_per_event_edit(scenario):
     event_id = scenario["event_id"]
     template = _run(server.get_checklist_template(event_id, USER))["items"]
-    assert len(template) == 13
+    assert len(template) == 16
+    assert [i["key"] for i in template if i["section"] == "Pre-match"][-3:] == [
+        "live_streaming_ready",
+        "commentary_ready",
+        "photographer_present",
+    ]
     assert template[0] == {
         "key": "pitch_ready",
         "section": "Pre-match",
@@ -766,11 +871,11 @@ def test_checklist_template_default_and_per_event_edit(scenario):
     )
     assert saved["items"] == custom
     assert _run(server.get_checklist_template(event_id, USER))["items"] == custom
-    # Matches generated earlier keep their instantiated 13-item list.
+    # Matches generated earlier keep their instantiated 16-item list.
     match = _run(
         server.get_tournament_match(event_id, scenario["matches"][0]["id"], USER)
     )
-    assert len(match["checklist"]) == 13
+    assert len(match["checklist"]) == 16
 
 
 # ---------------------------------------------------------------- pure logic

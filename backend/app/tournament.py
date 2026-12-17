@@ -50,7 +50,7 @@ ALLOWED_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "abandoned": (),
 }
 
-# The KGRA default checklist (13 items). Per-event editable via the
+# The KGRA default checklist (16 items). Per-event editable via the
 # checklist-template endpoints; each match instantiates its own copy
 # at generation time, so later template edits never rewrite a match
 # already in progress.
@@ -61,6 +61,9 @@ DEFAULT_CHECKLIST_TEMPLATE: list[dict[str, str]] = [
     {"key": "toss_done", "section": "Pre-match", "label": "Toss done and recorded"},
     {"key": "playing_xis_locked", "section": "Pre-match", "label": "Both playing XIs submitted and locked"},
     {"key": "officials_present", "section": "Pre-match", "label": "Umpires and scorer present"},
+    {"key": "live_streaming_ready", "section": "Pre-match", "label": "Live streaming setup ready"},
+    {"key": "commentary_ready", "section": "Pre-match", "label": "Commentary ready"},
+    {"key": "photographer_present", "section": "Pre-match", "label": "Photographer present"},
     {"key": "innings_times", "section": "During", "label": "Innings start/end times logged"},
     {"key": "delay_log", "section": "During", "label": "Rain/delay log"},
     {"key": "disputes_noted", "section": "During", "label": "Disputes noted"},
@@ -73,6 +76,23 @@ DEFAULT_CHECKLIST_TEMPLATE: list[dict[str, str]] = [
 
 def default_checklist_template() -> list[dict[str, str]]:
     return copy.deepcopy(DEFAULT_CHECKLIST_TEMPLATE)
+
+
+# Per-match officials the organiser can assign by name. Records made
+# before commentator/streaming/photographer existed simply lack those
+# keys — everywhere treats a missing key as unassigned.
+OFFICIAL_ROLES: tuple[tuple[str, str], ...] = (
+    ("umpire1", "Umpire 1"),
+    ("umpire2", "Umpire 2"),
+    ("scorer", "Scorer"),
+    ("commentator", "Commentator"),
+    ("streaming_operator", "Live streaming operator"),
+    ("photographer", "Photographer"),
+)
+
+
+def empty_officials() -> dict[str, None]:
+    return {key: None for key, _label in OFFICIAL_ROLES}
 
 
 def normalise_checklist_template(items: Any) -> list[dict[str, str]]:
@@ -240,7 +260,7 @@ def generate_matches_from_schedule(
                 "status": "scheduled",
                 "toss": None,
                 "playing_xi": None,
-                "officials": {"umpire1": None, "umpire2": None, "scorer": None},
+                "officials": empty_officials(),
                 "checklist": instantiate_checklist(checklist_template),
                 "innings": [],
                 "result": None,
@@ -648,37 +668,50 @@ def _notification(
     }
 
 
+def _fixture_text(match: dict[str, Any]) -> str:
+    return (
+        f"Match {match.get('match_number')}: {match.get('team_a')} vs "
+        f"{match.get('team_b')} ({match.get('group')}), {_when_text(match)}"
+    )
+
+
+def official_reminder_notification(
+    match: dict[str, Any], now: str
+) -> dict[str, Any]:
+    """Prepared reminder for every assigned official role.
+
+    Unassigned roles keep their role label as the recipient, so the
+    organiser sees who is still to be named. Deterministic id: when
+    officials are (re)assigned the one template is updated in place.
+    """
+    officials = match.get("officials") or {}
+    recipients = [
+        officials.get(key) or label for key, label in OFFICIAL_ROLES
+    ]
+    return _notification(
+        match,
+        "official_reminder",
+        recipients,
+        f"Reminder: you are officiating {_fixture_text(match)}. Please report "
+        "30 minutes before the start.",
+        now,
+    )
+
+
 def match_generated_notifications(
     match: dict[str, Any], now: str
 ) -> list[dict[str, Any]]:
     """Captain report reminders + official reminders for one fixture."""
-    fixture = (
-        f"Match {match.get('match_number')}: {match.get('team_a')} vs "
-        f"{match.get('team_b')} ({match.get('group')}), {_when_text(match)}"
-    )
-    officials = match.get("officials") or {}
-    official_recipients = [
-        officials.get("umpire1") or "Umpire 1",
-        officials.get("umpire2") or "Umpire 2",
-        officials.get("scorer") or "Scorer",
-    ]
     return [
         _notification(
             match,
             "captain_report_reminder",
             [f"{match.get('team_a')} captain", f"{match.get('team_b')} captain"],
-            f"Reminder: {fixture}. Captains, please report to the ground "
+            f"Reminder: {_fixture_text(match)}. Captains, please report to the ground "
             "30 minutes before the start with your playing XI.",
             now,
         ),
-        _notification(
-            match,
-            "official_reminder",
-            official_recipients,
-            f"Reminder: you are officiating {fixture}. Please report "
-            "30 minutes before the start.",
-            now,
-        ),
+        official_reminder_notification(match, now),
     ]
 
 
