@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.schedule import generate_schedule, validate_schedule
+from app.schedule import generate_schedule, prepare_edited_schedule, validate_schedule
 
 KGRA_CONDITIONS = {
     "groups": [
@@ -249,3 +249,97 @@ def test_no_days_uses_minimum_days():
     assert s["total_matches"] == 6
     assert len(s["days"]) == 2
     assert [len(d["matches"]) for d in s["days"]] == [3, 3]
+
+
+# ---------------------------------------------------------------- edited schedules
+
+def test_edited_schedule_renumbers_and_keeps_venue():
+    """Organiser edits: move a fixture, set a venue, remove one,
+    add one — the result is regrouped and renumbered 1..N."""
+    import copy
+
+    s = generate_schedule(KGRA_CONDITIONS)
+    edited = copy.deepcopy(s)
+    edited["days"][0]["matches"][0]["venue"] = "Salem SRP Ground"
+    # Move the Pro final from day 3 to day 4.
+    final = edited["days"][2]["matches"].pop(0)
+    final["day"] = 4
+    final["date"] = "2026-12-13"
+    edited["days"][3]["matches"].append(final)
+    # Remove one fixture and add a placeholder fixture.
+    edited["days"][1]["matches"].pop()
+    edited["days"][3]["matches"].append(
+        {
+            "match": 99,
+            "day": 4,
+            "date": "2026-12-13",
+            "group": "Legend",
+            "team_a": "Winner SF1",
+            "team_b": "Winner SF2",
+            "stage": "final",
+            "overs": 12,
+            "start_time": "16:00",
+            "venue": "Salem SRP Ground",
+        }
+    )
+
+    out, warnings = prepare_edited_schedule(KGRA_CONDITIONS, edited)
+    matches = _all_matches(out)
+    assert out["total_matches"] == len(matches) == 14
+    assert [m["match"] for m in matches] == list(range(1, 15))
+    assert matches[0]["venue"] == "Salem SRP Ground"
+    # The added fixture's end time is derived from the match duration.
+    assert matches[-1]["team_a"] == "Winner SF1"
+    assert matches[-1]["end_time"] == "17:30"
+    # Soft breaches warn, never block: incomplete round robin, extra final.
+    assert any("round robin is incomplete" in w for w in warnings)
+    assert any("final(s), expected 1" in w for w in warnings)
+
+
+def test_edited_schedule_soft_breach_warns_but_prepares():
+    """Over the daily cap is a warning, not a refusal."""
+    import copy
+
+    s = generate_schedule(KGRA_CONDITIONS)
+    edited = copy.deepcopy(s)
+    for day in edited["days"][1:]:
+        for m in day["matches"][:2]:
+            m["day"] = 1
+            m["date"] = "2026-12-10"
+    out, warnings = prepare_edited_schedule(KGRA_CONDITIONS, edited)
+    assert len(out["days"][0]["matches"]) > KGRA_CONDITIONS["matches_per_day"]
+    assert any("over the limit of 4 per day" in w for w in warnings)
+
+
+def test_edited_schedule_rejects_structural_problems():
+    import copy
+
+    s = generate_schedule(KGRA_CONDITIONS)
+
+    def broken(mutate):
+        edited = copy.deepcopy(s)
+        mutate(edited["days"][0]["matches"][0])
+        return edited
+
+    with pytest.raises(ValueError, match="cannot play itself"):
+        prepare_edited_schedule(
+            KGRA_CONDITIONS,
+            broken(lambda m: m.update(team_b=m["team_a"])),
+        )
+    with pytest.raises(ValueError, match="invalid date"):
+        prepare_edited_schedule(
+            KGRA_CONDITIONS, broken(lambda m: m.update(date="10-12-2026"))
+        )
+    with pytest.raises(ValueError, match="invalid start time"):
+        prepare_edited_schedule(
+            KGRA_CONDITIONS, broken(lambda m: m.update(start_time="25:00"))
+        )
+    with pytest.raises(ValueError, match="ends at or before it starts"):
+        prepare_edited_schedule(
+            KGRA_CONDITIONS,
+            broken(lambda m: m.update(start_time="10:00", end_time="09:00")),
+        )
+    with pytest.raises(ValueError, match="needs both teams"):
+        prepare_edited_schedule(
+            KGRA_CONDITIONS, broken(lambda m: m.update(team_a="  "))
+        )

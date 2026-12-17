@@ -76,6 +76,7 @@ except Exception as _cfg_err:
 # so the generate endpoint works even when the Postgres config is
 # unavailable (Firestore-only mode).
 from app.schedule import generate_schedule as _generate_schedule
+from app.schedule import prepare_edited_schedule as _prepare_edited_schedule
 from app.schedule import validate_schedule as _validate_schedule
 # AI interpretation of free-text conditions (Groq). The module reads
 # GROQ_API_KEY from the environment itself; without a key the interpret
@@ -6873,13 +6874,43 @@ async def generate_ai_event_schedule(event_id: str, conditions: ScheduleConditio
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+def _persist_event_schedule(event_id: str, conditions: dict, schedule: dict) -> dict:
+    """Upsert the event's saved schedule on whichever backend is live.
+
+    One record per event, identical shape on both: Postgres
+    event_schedules row (JSONB conditions/schedule) or the Firestore
+    event_schedules/{event_id} document.
+    """
+    if _USE_POSTGRES and _pg:
+        return _pg.save_event_schedule(event_id, conditions, schedule)
+
+    if not db:
+        raise HTTPException(status_code=500, detail="Database not available")
+
+    now = datetime.now(timezone.utc).isoformat()
+    doc = {
+        'id': str(uuid.uuid4()),
+        'event_id': event_id,
+        'conditions': conditions,
+        'schedule': schedule,
+        'created_at': now,
+        'updated_at': now,
+    }
+    existing = db.collection('event_schedules').document(event_id).get()
+    if existing.exists:
+        doc['id'] = existing.to_dict().get('id', doc['id'])
+        doc['created_at'] = existing.to_dict().get('created_at', now)
+    db.collection('event_schedules').document(event_id).set(doc)
+    return doc
+
 @api_router.post("/events/{event_id}/schedule", response_model=EventSchedule)
 async def save_event_schedule(event_id: str, payload: SaveScheduleRequest, current_user: dict = Depends(require_event_organizer)):
     """Save a generated schedule for an event — replaces any saved schedule.
 
     The submitted schedule is re-validated against its conditions
     before saving, so a schedule that was not generated from these
-    conditions is refused.
+    conditions is refused. Organiser hand-edits go through the PUT
+    endpoint below instead.
     """
     try:
         if not await check_event_ownership(event_id, current_user):
@@ -6893,28 +6924,50 @@ async def save_event_schedule(event_id: str, payload: SaveScheduleRequest, curre
             _validate_schedule(conditions, schedule)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"Schedule does not match its conditions: {e}")
-        now = datetime.now(timezone.utc).isoformat()
+        return EventSchedule(**_persist_event_schedule(event_id, conditions, schedule))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-        if _USE_POSTGRES and _pg:
-            return EventSchedule(**_pg.save_event_schedule(event_id, conditions, schedule))
+@api_router.put("/events/{event_id}/schedule", response_model=EventSchedule)
+async def update_event_schedule(event_id: str, payload: UpdateScheduleRequest, current_user: dict = Depends(require_event_organizer)):
+    """Save an organiser-edited schedule — replaces any saved schedule.
 
-        if not db:
-            raise HTTPException(status_code=500, detail="Database not available")
+    Fixtures may diverge from the generation conditions (day, date,
+    times, teams, group, venue, added/removed fixtures). Structural
+    problems (a team playing itself, invalid date/time, missing
+    fields) are refused with 400; breaches of the soft conditions
+    (daily cap, rest, round-robin completeness, ...) are returned as
+    `warnings` and never block the save.
 
-        doc = {
-            'id': str(uuid.uuid4()),
-            'event_id': event_id,
-            'conditions': conditions,
-            'schedule': schedule,
-            'created_at': now,
-            'updated_at': now,
-        }
-        existing = db.collection('event_schedules').document(event_id).get()
-        if existing.exists:
-            doc['id'] = existing.to_dict().get('id', doc['id'])
-            doc['created_at'] = existing.to_dict().get('created_at', now)
-        db.collection('event_schedules').document(event_id).set(doc)
-        return EventSchedule(**doc)
+    If matches were already generated from the previous schedule, the
+    response flags `matches_out_of_sync` — the matches themselves are
+    never rewritten here; the organiser regenerates them (force) from
+    the matches board when ready.
+    """
+    try:
+        if not await check_event_ownership(event_id, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only edit a schedule for events you created",
+            )
+        try:
+            schedule, warnings = _prepare_edited_schedule(
+                payload.conditions.model_dump(), payload.schedule.model_dump()
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        # Counted before saving; _list_tournament_matches is defined
+        # with the tournament endpoints below and resolved at call time.
+        matches_count = len(_list_tournament_matches(event_id))
+        saved = _persist_event_schedule(event_id, schedule["conditions"], schedule)
+        return EventSchedule(
+            **saved,
+            warnings=warnings,
+            matches_out_of_sync=matches_count > 0,
+            matches_count=matches_count,
+        )
     except HTTPException:
         raise
     except Exception as e:

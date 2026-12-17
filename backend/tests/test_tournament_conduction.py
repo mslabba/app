@@ -33,6 +33,7 @@ from models import (
     ChecklistTickRequest,
     EventCreate,
     EventRules,
+    GeneratedSchedule,
     GenerateMatchesRequest,
     InningsInput,
     MatchAbandonRequest,
@@ -49,6 +50,7 @@ from models import (
     TopBatterInput,
     TopBowlerInput,
     TossRequest,
+    UpdateScheduleRequest,
 )
 
 
@@ -301,6 +303,174 @@ def test_patch_officials_and_final_teams(scenario):
         "umpire2": None,
         "scorer": "Scorer One",
     }
+
+
+# ---------------------------------------------------------------- schedule editing
+
+def _edited_payload(scenario, mutate):
+    saved = _run(server.get_event_schedule(scenario["event_id"], USER))
+    edited = copy.deepcopy(saved.schedule.model_dump())
+    mutate(edited)
+    return UpdateScheduleRequest(
+        conditions=saved.conditions, schedule=GeneratedSchedule(**edited)
+    )
+
+
+def test_edited_schedule_saves_reads_back_and_flags_matches(scenario):
+    event_id = scenario["event_id"]
+    before = _run(server.list_tournament_matches(event_id, USER))["matches"]
+
+    def mutate(edited):
+        first = edited["days"][0]["matches"][0]
+        first["venue"] = "Edited Ground"
+        first["start_time"] = "09:30"
+        first["end_time"] = "11:00"
+        # Remove the last fixture, add a placeholder fixture instead.
+        edited["days"][-1]["matches"].pop()
+        edited["days"][-1]["matches"].append(
+            {
+                "match": 99,
+                "day": 4,
+                "date": "2027-01-13",
+                "group": "Legend",
+                "team_a": "Winner SF1",
+                "team_b": "Winner SF2",
+                "stage": "final",
+                "overs": 12,
+                "start_time": "16:00",
+                "end_time": None,
+                "venue": "Edited Ground",
+            }
+        )
+
+    updated = _run(
+        server.update_event_schedule(event_id, _edited_payload(scenario, mutate), USER)
+    )
+    assert updated.schedule.total_matches == 14
+    first = updated.schedule.days[0].matches[0]
+    assert first.venue == "Edited Ground"
+    assert first.start_time == "09:30"
+    last = updated.schedule.days[-1].matches[-1]
+    assert last.team_a == "Winner SF1"
+    assert last.match == 14
+    # Matches were already generated: flagged, not rewritten.
+    assert updated.matches_out_of_sync is True
+    assert updated.matches_count == 14
+    after = _run(server.list_tournament_matches(event_id, USER))["matches"]
+    assert after == before
+
+    fetched = _run(server.get_event_schedule(event_id, USER))
+    assert fetched.schedule.days[0].matches[0].venue == "Edited Ground"
+    assert fetched.schedule.days[-1].matches[-1].team_a == "Winner SF1"
+
+
+def test_edited_schedule_soft_breach_warns_but_saves(scenario):
+    event_id = scenario["event_id"]
+
+    def mutate(edited):
+        # Cram six fixtures onto day 1 — over the 4-per-day cap.
+        moved = 0
+        for day in edited["days"][1:]:
+            for match in day["matches"]:
+                if moved < 3:
+                    match["day"] = 1
+                    match["date"] = "2027-01-10"
+                    moved += 1
+
+    updated = _run(
+        server.update_event_schedule(event_id, _edited_payload(scenario, mutate), USER)
+    )
+    assert any("over the limit of 4 per day" in w for w in updated.warnings)
+    fetched = _run(server.get_event_schedule(event_id, USER))
+    assert len(fetched.schedule.days[0].matches) == 6
+
+
+def test_edited_schedule_rejects_structural_problems(scenario):
+    event_id = scenario["event_id"]
+    original = _run(server.get_event_schedule(event_id, USER))
+
+    def expect_400(mutate):
+        with pytest.raises(HTTPException) as exc:
+            _run(
+                server.update_event_schedule(
+                    event_id, _edited_payload(scenario, mutate), USER
+                )
+            )
+        assert exc.value.status_code == 400
+
+    expect_400(
+        lambda e: e["days"][0]["matches"][0].update(
+            team_b=e["days"][0]["matches"][0]["team_a"]
+        )
+    )
+    expect_400(lambda e: e["days"][0]["matches"][0].update(date="10-01-2027"))
+    expect_400(lambda e: e["days"][0]["matches"][0].update(start_time="25:00"))
+    expect_400(
+        lambda e: e["days"][0]["matches"][0].update(
+            start_time="10:00", end_time="09:00"
+        )
+    )
+
+    fetched = _run(server.get_event_schedule(event_id, USER))
+    assert fetched.schedule.total_matches == original.schedule.total_matches
+    assert (
+        fetched.schedule.days[0].matches[0].team_a
+        == original.schedule.days[0].matches[0].team_a
+    )
+
+
+def test_edited_fresh_schedule_saves_before_any_matches(scenario):
+    """Edit a freshly generated (unsaved) schedule, then save it."""
+    event = _run(
+        server.create_auction(
+            EventCreate(name="Fresh Edit", date="2027-01-10", rules=EventRules()),
+            USER,
+        )
+    )
+    conditions = ScheduleConditions(
+        groups=[ScheduleGroup(name="Pro", teams=PRO_TEAMS)],
+        finals_per_group=True,
+        matches_per_day=4,
+        overs=12,
+        start_date="2027-01-10",
+        days=2,
+        day_start_time="09:00",
+        day_end_time="18:00",
+    )
+    schedule = _run(server.generate_event_schedule(event.id, conditions, USER))
+    edited = copy.deepcopy(schedule.model_dump())
+    edited["days"][0]["matches"][0]["venue"] = "Fresh Ground"
+
+    updated = _run(
+        server.update_event_schedule(
+            event.id,
+            UpdateScheduleRequest(
+                conditions=conditions, schedule=GeneratedSchedule(**edited)
+            ),
+            USER,
+        )
+    )
+    assert updated.matches_out_of_sync is False
+    assert updated.matches_count == 0
+    fetched = _run(server.get_event_schedule(event.id, USER))
+    assert fetched.schedule.days[0].matches[0].venue == "Fresh Ground"
+
+
+def test_regenerated_matches_use_fixture_venue(scenario):
+    event_id = scenario["event_id"]
+
+    def mutate(edited):
+        edited["days"][0]["matches"][0]["venue"] = "Edited Ground"
+
+    _run(server.update_event_schedule(event_id, _edited_payload(scenario, mutate), USER))
+    regenerated = _run(
+        server.generate_tournament_matches(
+            event_id, GenerateMatchesRequest(force=True), USER
+        )
+    )
+    first = regenerated["matches"][0]
+    assert first["venue"] == "Edited Ground"
+    assert all(m["venue"] is None for m in regenerated["matches"][1:])
 
 
 # ---------------------------------------------------------------- match walk

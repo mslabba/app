@@ -229,7 +229,9 @@ def generate_matches_from_schedule(
                 "date": fixture.get("date", day.get("date")),
                 "start_time": fixture.get("start_time"),
                 "end_time": fixture.get("end_time"),
-                "venue": venue,
+                # A venue set on the fixture itself (organiser-edited
+                # schedule) wins over the board-level default.
+                "venue": fixture.get("venue") or venue,
                 "team_a": team_a,
                 "team_b": team_b,
                 "team_a_id": resolve_team_id(team_a, teams),

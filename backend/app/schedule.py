@@ -67,7 +67,17 @@ Output (dict):
 
 Each match is {"match", "day", "date", "group", "team_a", "team_b",
 "stage" ("group" | "final"), "overs"} plus "start_time"/"end_time"
-("HH:MM") when a day window was given.
+("HH:MM") when a day window was given. Organiser-edited fixtures may
+also carry a free-text "venue".
+
+Edited schedules (prepare_edited_schedule): the organiser may change
+fixtures after generation — day, date, start/end time, teams, group,
+stage, overs, venue, and add/remove fixtures. Structural problems
+(a team playing itself, invalid date/time, missing required fields)
+are refused. Breaches of the generation conditions (daily cap, rest,
+round-robin completeness, group order, day window, ...) are returned
+as warnings and do NOT block saving: the organiser's manual edit is
+the final word, but they see exactly what it breaks.
 """
 
 from __future__ import annotations
@@ -679,3 +689,140 @@ def validate_schedule(conditions: dict[str, Any], schedule: dict[str, Any]) -> N
     violations = collect_schedule_violations(conditions, schedule)
     if violations:
         raise ValueError(violations[0])
+
+
+def _clean_text(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _clean_optional_text(value: Any) -> str | None:
+    text = _clean_text(value)
+    return text or None
+
+
+def prepare_edited_schedule(
+    raw_conditions: dict[str, Any], raw_schedule: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """Normalise an organiser-edited schedule for saving.
+
+    Returns (schedule, warnings). The schedule is regrouped by day
+    (days in numeric order, fixtures in the order submitted within a
+    day), match numbers are reassigned 1..N, and total_matches is
+    recomputed — the client never has to keep those consistent while
+    editing. Raises ValueError on structural problems only: missing
+    required fields, a team playing itself, an invalid day/date/time,
+    or an end time at/before the start time. Breaches of the
+    generation conditions come back as warnings (see
+    collect_schedule_violations) and never block the save.
+    """
+    conditions = _normalise_conditions(raw_conditions)
+    if not isinstance(raw_schedule, dict):
+        raise ValueError("Schedule must be an object")
+    raw_days = raw_schedule.get("days")
+    if not isinstance(raw_days, list) or not raw_days:
+        raise ValueError("Schedule has no days")
+
+    fixtures: list[dict[str, Any]] = []
+    for raw_day in raw_days:
+        if not isinstance(raw_day, dict) or not isinstance(raw_day.get("matches"), list):
+            raise ValueError("Each day must list its matches")
+        for raw_match in raw_day["matches"]:
+            if not isinstance(raw_match, dict):
+                raise ValueError("Each fixture must be an object")
+            label = raw_match.get("match")
+            where = f"Match {label}" if label is not None else "A fixture"
+
+            day = raw_match.get("day", raw_day.get("day"))
+            if not isinstance(day, int) or isinstance(day, bool) or day < 1:
+                raise ValueError(f"{where} needs a day number of 1 or more")
+
+            match_date = raw_match.get("date", raw_day.get("date"))
+            match_date = _clean_optional_text(match_date)
+            if match_date is not None:
+                try:
+                    date.fromisoformat(match_date)
+                except ValueError:
+                    raise ValueError(f"{where} has an invalid date '{match_date}'")
+
+            group = _clean_text(raw_match.get("group"))
+            team_a = _clean_text(raw_match.get("team_a"))
+            team_b = _clean_text(raw_match.get("team_b"))
+            if not group:
+                raise ValueError(f"{where} needs a group")
+            if not team_a or not team_b:
+                raise ValueError(f"{where} needs both teams")
+            if team_a.casefold() == team_b.casefold():
+                raise ValueError(f"{where}: {team_a} cannot play itself")
+
+            stage = _clean_text(raw_match.get("stage")) or "group"
+            if stage not in ("group", "final"):
+                raise ValueError(f"{where} has unknown stage '{stage}'")
+
+            overs = raw_match.get("overs", conditions["overs"])
+            if not isinstance(overs, int) or isinstance(overs, bool) or overs < 1:
+                raise ValueError(f"{where} needs overs of 1 or more")
+
+            start_time = _clean_optional_text(raw_match.get("start_time"))
+            end_time = _clean_optional_text(raw_match.get("end_time"))
+            start_min = _parse_time(start_time) if start_time else None
+            end_min = _parse_time(end_time) if end_time else None
+            if start_time and start_min is None:
+                raise ValueError(f"{where} has an invalid start time '{start_time}'")
+            if end_time and end_min is None:
+                raise ValueError(f"{where} has an invalid end time '{end_time}'")
+            if end_time and not start_time:
+                raise ValueError(f"{where} has an end time but no start time")
+            if start_min is not None and end_min is None:
+                # Keep the pair consistent when the organiser set only a
+                # start time (e.g. a fixture they added by hand).
+                derived_end = start_min + conditions["match_duration_minutes"]
+                if derived_end < MINUTES_PER_DAY:
+                    end_time = _format_time(derived_end)
+                    end_min = derived_end
+            if start_min is not None and end_min is not None and end_min <= start_min:
+                raise ValueError(f"{where} ends at or before it starts")
+
+            fixtures.append(
+                {
+                    "day": day,
+                    "date": match_date,
+                    "group": group,
+                    "team_a": team_a,
+                    "team_b": team_b,
+                    "stage": stage,
+                    "overs": overs,
+                    "start_time": start_time,
+                    "end_time": end_time,
+                    "venue": _clean_optional_text(raw_match.get("venue")),
+                }
+            )
+
+    if not fixtures:
+        raise ValueError("Schedule has no fixtures")
+
+    days: list[dict[str, Any]] = []
+    by_day: dict[int, list[dict[str, Any]]] = {}
+    for fixture in fixtures:
+        by_day.setdefault(fixture["day"], []).append(fixture)
+    position = 0
+    for day_no in sorted(by_day):
+        day_fixtures = by_day[day_no]
+        matches = []
+        for fixture in day_fixtures:
+            position += 1
+            matches.append({"match": position, **fixture})
+        # The day's date is the fixtures' date when they agree (the
+        # normal case); each fixture keeps its own date regardless.
+        day_date = next((f["date"] for f in day_fixtures if f["date"]), None)
+        days.append({"day": day_no, "date": day_date, "matches": matches})
+
+    schedule = {
+        "conditions": conditions,
+        "days": days,
+        "total_matches": len(fixtures),
+    }
+    warnings = collect_schedule_violations(conditions, schedule)
+    # collect_schedule_violations can repeat a message (e.g. the same
+    # rest breach seen from both teams); keep first occurrence order.
+    warnings = list(dict.fromkeys(warnings))
+    return schedule, warnings

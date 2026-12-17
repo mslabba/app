@@ -1,8 +1,12 @@
 /**
  * Match schedule generator (issue #77) — enter the tournament
- * conditions, generate a day-by-day fixture list, preview it and save
- * it for the event. The generator is deterministic (backend
- * app.schedule): no LLM. The KGRA setup is the default form — Pro and
+ * conditions, generate a day-by-day fixture list, preview it, edit
+ * the fixtures by hand (day/date/times/teams/group/venue, add and
+ * remove fixtures) and save it for the event. Generated saves are
+ * validated strictly against the conditions; organiser edits save
+ * through PUT with soft-condition breaches returned as warnings.
+ * The generator is deterministic (backend app.schedule): no LLM.
+ * The KGRA setup is the default form — Pro and
  * Legend groups, 4 placeholder teams each, 4 matches a day, 12 overs
  * — edit the team names and conditions to fit any tournament.
  */
@@ -20,12 +24,14 @@ import { Badge } from '@/components/ui/badge';
 import {
   ArrowLeft,
   CalendarDays,
+  Pencil,
   Plus,
   Save,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import ScheduleFixtureEditor from '@/components/tournament/ScheduleFixtureEditor';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 
@@ -63,6 +69,10 @@ export default function EventSchedule() {
   const [avoidConsecutive, setAvoidConsecutive] = useState(true);
   const [preview, setPreview] = useState(null);
   const [saved, setSaved] = useState(null);
+  const [eventTeams, setEventTeams] = useState([]);
+  const [editing, setEditing] = useState(false);
+  const [saveWarnings, setSaveWarnings] = useState([]);
+  const [matchesOutOfSync, setMatchesOutOfSync] = useState(0);
   const [generatedBy, setGeneratedBy] = useState(null);
   const [aiNotes, setAiNotes] = useState([]);
   const [description, setDescription] = useState('');
@@ -86,6 +96,18 @@ export default function EventSchedule() {
         if (!cancelled) {
           toast.error(err.response?.data?.detail || 'Failed to load event');
         }
+      }
+      try {
+        // Team pickers in the fixture editor; if this fails the editor
+        // falls back to the condition groups' team names.
+        const { data: teams } = await axios.get(`${API}/teams/event/${eventId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!cancelled) {
+          setEventTeams((teams || []).map((team) => team.name).filter(Boolean));
+        }
+      } catch {
+        // Non-fatal — see above.
       }
       try {
         const { data } = await axios.get(`${API}/events/${eventId}/schedule`, {
@@ -176,6 +198,9 @@ export default function EventSchedule() {
         { headers: { Authorization: `Bearer ${token}` } }
       );
       setPreview(data);
+      setEditing(false);
+      setSaveWarnings([]);
+      setMatchesOutOfSync(0);
       setGeneratedBy('deterministic');
       setAiNotes([]);
       toast.success(`Schedule generated — ${data.total_matches} matches over ${data.days.length} days`);
@@ -195,6 +220,9 @@ export default function EventSchedule() {
         { headers: { Authorization: `Bearer ${token}` } }
       );
       setPreview(data.schedule);
+      setEditing(false);
+      setSaveWarnings([]);
+      setMatchesOutOfSync(0);
       setGeneratedBy(data.generated_by);
       setAiNotes(data.notes || []);
       if (data.generated_by === 'ai') {
@@ -221,12 +249,48 @@ export default function EventSchedule() {
         { headers: { Authorization: `Bearer ${token}` } }
       );
       setSaved(data);
+      setPreview(data.schedule);
+      setGeneratedBy(null);
+      setSaveWarnings([]);
+      setMatchesOutOfSync(0);
       toast.success('Schedule saved');
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to save schedule');
     } finally {
       setSaving(false);
     }
+  };
+
+  // Organiser-edited fixtures (PUT): soft-condition breaches come back
+  // as warnings and never block the save; already-generated matches
+  // are flagged out of sync, never rewritten. Throws on failure so
+  // the editor stays open with the draft intact.
+  const handleSaveEdited = async (editedSchedule) => {
+    let data;
+    try {
+      ({ data } = await axios.put(
+        `${API}/events/${eventId}/schedule`,
+        {
+          conditions: editedSchedule.conditions || buildConditions(),
+          schedule: editedSchedule,
+        },
+        { headers: { Authorization: `Bearer ${token}` } }
+      ));
+    } catch (err) {
+      throw new Error(err.response?.data?.detail || 'Failed to save the edited schedule');
+    }
+    setSaved(data);
+    setPreview(data.schedule);
+    setGeneratedBy(null);
+    setSaveWarnings(data.warnings || []);
+    setMatchesOutOfSync(data.matches_out_of_sync ? data.matches_count || 0 : 0);
+    setEditing(false);
+    fillFromConditions(data.conditions);
+    toast.success(
+      data.warnings?.length
+        ? 'Edited schedule saved — with warnings below'
+        : 'Edited schedule saved'
+    );
   };
 
   const handleDelete = async () => {
@@ -237,6 +301,9 @@ export default function EventSchedule() {
       });
       setSaved(null);
       setPreview(null);
+      setEditing(false);
+      setSaveWarnings([]);
+      setMatchesOutOfSync(0);
       toast.success('Schedule deleted');
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to delete schedule');
@@ -511,10 +578,28 @@ export default function EventSchedule() {
             <Card className="border-white/10 bg-white/5">
               <CardHeader className="flex flex-row items-center justify-between">
                 <CardTitle className="text-white">
-                  {saved ? 'Saved schedule' : preview ? 'Preview' : 'Schedule'}
+                  {editing
+                    ? 'Edit schedule'
+                    : generatedBy
+                      ? 'Preview'
+                      : saved
+                        ? 'Saved schedule'
+                        : preview
+                          ? 'Preview'
+                          : 'Schedule'}
                 </CardTitle>
                 <div className="flex gap-2">
-                  {preview && (
+                  {preview && !editing && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-white/15 bg-white/5 text-white/85 hover:bg-white/10"
+                      onClick={() => setEditing(true)}
+                    >
+                      <Pencil className="mr-1 h-4 w-4" /> Edit schedule
+                    </Button>
+                  )}
+                  {preview && !editing && generatedBy && (
                     <Button
                       size="sm"
                       onClick={handleSave}
@@ -524,7 +609,7 @@ export default function EventSchedule() {
                       <Save className="mr-1 h-4 w-4" /> {saving ? 'Saving…' : saved ? 'Save changes' : 'Save schedule'}
                     </Button>
                   )}
-                  {saved && (
+                  {saved && !editing && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -544,6 +629,13 @@ export default function EventSchedule() {
                       No schedule yet. Enter the conditions and click Generate with AI or Generate schedule.
                     </p>
                   </div>
+                ) : editing ? (
+                  <ScheduleFixtureEditor
+                    schedule={preview}
+                    teamNames={eventTeams}
+                    onSave={handleSaveEdited}
+                    onCancel={() => setEditing(false)}
+                  />
                 ) : (
                   <div className="space-y-4">
                     <p className="text-sm text-white/70">
@@ -565,6 +657,36 @@ export default function EventSchedule() {
                         {aiNotes.map((note, i) => (
                           <p key={i} className="mt-2 text-xs text-white/60">{note}</p>
                         ))}
+                      </div>
+                    )}
+                    {saveWarnings.length > 0 && (
+                      <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-3">
+                        <p className="text-sm font-semibold text-amber-200">
+                          Saved with warnings — the edited schedule breaks these
+                          tournament conditions:
+                        </p>
+                        <ul className="mt-1 list-disc space-y-1 pl-5">
+                          {saveWarnings.map((warning) => (
+                            <li key={warning} className="text-xs text-amber-100/90">{warning}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {matchesOutOfSync > 0 && (
+                      <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-3">
+                        <p className="text-sm text-amber-100">
+                          {matchesOutOfSync} match{matchesOutOfSync === 1 ? ' was' : 'es were'}{' '}
+                          already generated from the previous schedule and no longer
+                          match{matchesOutOfSync === 1 ? 'es' : ''} it. They have not
+                          been changed — regenerate them from the{' '}
+                          <Link
+                            to={`/admin/events/${eventId}/matches`}
+                            className="font-semibold underline"
+                          >
+                            matches board
+                          </Link>{' '}
+                          when you are ready.
+                        </p>
                       </div>
                     )}
                     {preview.days.map((day) => (
@@ -592,6 +714,7 @@ export default function EventSchedule() {
                               </span>
                               <span className="ml-auto text-xs text-white/40">
                                 {m.start_time && m.end_time ? `${m.start_time}–${m.end_time} · ` : ''}
+                                {m.venue ? `${m.venue} · ` : ''}
                                 {m.stage === 'final' ? `${m.group} · ` : ''}{m.overs} overs
                               </span>
                             </li>

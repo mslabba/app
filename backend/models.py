@@ -693,6 +693,7 @@ class ScheduleMatch(BaseModel):
     overs: int
     start_time: Optional[str] = None  # HH:MM, when a day window is given
     end_time: Optional[str] = None  # HH:MM
+    venue: Optional[str] = None  # organiser-edited fixtures may set one
 
 class ScheduleDay(BaseModel):
     day: int
@@ -708,6 +709,12 @@ class SaveScheduleRequest(BaseModel):
     conditions: ScheduleConditions
     schedule: GeneratedSchedule
 
+# Organiser-edited schedule (PUT /events/{id}/schedule): same payload
+# shape, but the fixtures may diverge from the conditions — structural
+# problems are refused, condition breaches return as warnings.
+class UpdateScheduleRequest(SaveScheduleRequest):
+    pass
+
 class EventSchedule(BaseModel):
     id: str
     event_id: str
@@ -715,6 +722,14 @@ class EventSchedule(BaseModel):
     schedule: GeneratedSchedule
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    # Set on the edited-save (PUT) response only: soft-condition
+    # warnings the organiser's edit introduced, and whether matches
+    # already generated from the previous schedule now disagree with
+    # it (they are never rewritten silently — regenerate from the
+    # matches board).
+    warnings: List[str] = []
+    matches_out_of_sync: bool = False
+    matches_count: int = 0
 
 class InterpretScheduleRequest(BaseModel):
     text: str
