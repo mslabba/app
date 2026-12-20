@@ -40,6 +40,7 @@ import TournamentMatches from '@/pages/TournamentMatches';
 import MatchDay from '@/pages/MatchDay';
 import MatchDetail from '@/pages/MatchDetail';
 import PublicTournament from '@/pages/PublicTournament';
+import OfficialAccess from '@/pages/OfficialAccess';
 import OrganizerOnboarding from '@/pages/OrganizerOnboarding';
 import LivePlayerBoard from '@/pages/LivePlayerBoard';
 import LiveTeamsBoard from '@/pages/LiveTeamsBoard';
@@ -190,6 +191,8 @@ function App() {
             <Route path="/display/:eventId" element={<AuctionDisplay />} />
             {/* Public tournament page — fixtures, results, points table; no login */}
             <Route path="/tournament/:eventId" element={<PublicTournament />} />
+            {/* Official access — private link + PIN, no account */}
+            <Route path="/official/:token" element={<OfficialAccess />} />
             <Route path="/overlay/:eventId" element={<StreamOverlay />} />
             <Route path="/auctions/:eventId/register" element={<PublicPlayerRegistration />} />
 

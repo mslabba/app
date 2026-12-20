@@ -21,6 +21,7 @@ from app.models.entities import (
     TournamentChecklistTemplate,
     TournamentMatch,
     TournamentNotification,
+    TournamentOfficialAccessGrant,
     User,
     Voucher,
 )
@@ -48,4 +49,5 @@ __all__ = [
     "TournamentMatch",
     "TournamentChecklistTemplate",
     "TournamentNotification",
+    "TournamentOfficialAccessGrant",
 ]

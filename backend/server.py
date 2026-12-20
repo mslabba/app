@@ -9,7 +9,7 @@ import json
 import os
 import logging
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import uuid
 import time
 from typing import List, Optional
@@ -90,6 +90,9 @@ from app.schedule_ai import interpret_conditions as _interpret_conditions
 # from GROQ_API_KEY). Notifications are prepared templates only —
 # status "gated", no sending code path.
 from app import tournament as _tournament
+# Official access: private link + PIN per official (no account).
+# Only hashes are stored; see app.official_access for the rules.
+from app import official_access as _official_access
 from app.result_photo_ai import (
     ResultPhotoNotConfiguredError as _ResultPhotoNotConfiguredError,
 )
@@ -7140,7 +7143,12 @@ def _replace_tournament_matches(event_id: str, matches: list) -> list:
     if _USE_POSTGRES and _pg:
         return _pg.replace_tournament_matches(event_id, matches)
     _tournament_db_or_503()
-    for collection in ('tournament_notifications', 'tournament_matches'):
+    # Grants point at match ids that are about to stop existing.
+    for collection in (
+        'tournament_notifications',
+        'tournament_matches',
+        'tournament_official_access_grants',
+    ):
         for doc in db.collection(collection).where('event_id', '==', event_id).stream():
             db.collection(collection).document(doc.id).delete()
     for match in matches:
@@ -7214,6 +7222,378 @@ def _save_tournament_notifications(event_id: str, notifications: list) -> None:
                 'created_at', notif.get('created_at')
             )
         ref.set(record)
+
+
+# --- Official access grants (private link + PIN, no account) ---
+# One grant per official assignment (one match, one role). Storage
+# mirrors matches: Postgres JSONB row / Firestore document, same
+# shape. Only hashes are stored; the plaintext link token and PIN
+# exist exactly once, in the creation response, for the organiser
+# to copy and share himself. Nothing is sent to anyone.
+
+def _list_official_grants(event_id: str, match_id: str) -> list:
+    if _USE_POSTGRES and _pg:
+        grants = _pg.list_official_access_grants(event_id, match_id)
+    elif db:
+        grants = [
+            doc.to_dict()
+            for doc in db.collection('tournament_official_access_grants')
+            .where('event_id', '==', event_id)
+            .where('match_id', '==', match_id)
+            .stream()
+        ]
+    else:
+        grants = []
+    return copy.deepcopy(grants)
+
+
+def _save_official_grant(grant: dict) -> dict:
+    grant['updated_at'] = _now_iso()
+    if _USE_POSTGRES and _pg:
+        return _pg.save_official_access_grant(grant)
+    _tournament_db_or_503()
+    db.collection('tournament_official_access_grants').document(grant['id']).set(grant)
+    return grant
+
+
+def _grant_by_token(token: str):
+    token_hash = _official_access.hash_token(token)
+    if _USE_POSTGRES and _pg:
+        grant = _pg.get_official_access_grant_by_token_hash(token_hash)
+    elif db:
+        grant = None
+        for doc in (
+            db.collection('tournament_official_access_grants')
+            .where('token_hash', '==', token_hash)
+            .limit(1)
+            .stream()
+        ):
+            grant = doc.to_dict()
+            break
+    else:
+        grant = None
+    return copy.deepcopy(grant) if grant else None
+
+
+def _revoke_active_grants(event_id: str, match_id: str, role: str = None) -> int:
+    now = datetime.now(timezone.utc)
+    revoked = 0
+    for grant in _list_official_grants(event_id, match_id):
+        if grant.get('status') != 'active':
+            continue
+        if role is not None and grant.get('role') != role:
+            continue
+        _official_access.revoke_grant(grant, now)
+        _save_official_grant(grant)
+        revoked += 1
+    return revoked
+
+
+def _require_official_grant(token: str):
+    """(grant, match) for a live link, else a plain refusal.
+
+    Unknown token 404; revoked/expired 410 with no match data — the
+    official just sees that the link no longer works.
+    """
+    grant = _grant_by_token(token)
+    if not grant:
+        raise HTTPException(status_code=404, detail="This official link is not valid")
+    match = _load_tournament_match(grant['event_id'], grant['match_id'])
+    state = _official_access.grant_state(
+        grant, match, datetime.now(timezone.utc)
+    )
+    if state != 'active' or not match:
+        raise HTTPException(
+            status_code=410,
+            detail="This official link has expired or been revoked — ask the organiser for a new one",
+        )
+    return grant, match
+
+
+def _require_official_session(token: str, request: Request):
+    """(grant, match, actor) — server-side scope for every official
+    action: the grant's one match, nothing else."""
+    grant, match = _require_official_grant(token)
+    session = request.headers.get('x-official-session')
+    if not _official_access.session_valid(
+        grant, session, datetime.now(timezone.utc)
+    ):
+        raise HTTPException(
+            status_code=401, detail="Enter your PIN to continue"
+        )
+    grant['last_used_at'] = _now_iso()
+    _save_official_grant(grant)
+    actor = _official_access.actor_label(
+        grant.get('official_name') or '', grant.get('role') or ''
+    )
+    return grant, match, actor
+
+
+def _load_squad(event_id: str, team_id, team_name):
+    """Auction squad for the XI picker; None = free-text fallback."""
+    if not team_id:
+        team_id = _tournament.resolve_team_id(team_name, _load_event_teams(event_id))
+    if not team_id:
+        return None
+    if _USE_POSTGRES and _pg:
+        players = _pg.list_players_for_team(team_id)
+    elif db:
+        players = [
+            doc.to_dict()
+            for doc in db.collection('players')
+            .where('sold_to_team_id', '==', team_id)
+            .stream()
+        ]
+    else:
+        return None
+    return [
+        {
+            'id': p.get('id'),
+            'name': p.get('name'),
+            'position': p.get('position'),
+        }
+        for p in players
+        if p.get('name')
+    ]
+
+
+def _official_match_payload(grant: dict, match: dict) -> dict:
+    return {
+        'match': match,
+        'actor': {
+            'name': grant.get('official_name'),
+            'role': grant.get('role'),
+            'role_label': _official_access.role_label(grant.get('role') or ''),
+            'label': _official_access.actor_label(
+                grant.get('official_name') or '', grant.get('role') or ''
+            ),
+        },
+        'squads': {
+            'team_a': _load_squad(match['event_id'], match.get('team_a_id'), match.get('team_a')),
+            'team_b': _load_squad(match['event_id'], match.get('team_b_id'), match.get('team_b')),
+        },
+    }
+
+
+def _refresh_official_reminder_with_link(match: dict, grant: dict, token: str) -> None:
+    """Prepared (gated) official reminder carries this official's
+    access link. PREPARATION ONLY — nothing sends; the organiser
+    copies and shares the link + PIN himself. The PIN is never put
+    in the reminder."""
+    frontend = os.getenv('FRONTEND_URL', 'https://thepowerauction.com').rstrip('/')
+    label = _official_access.role_label(grant.get('role') or '')
+    prefix = f"Access link for {grant.get('official_name')} ({label}):"
+    line = f"{prefix} {frontend}/official/{token} (PIN shared separately)"
+    existing = next(
+        (
+            n
+            for n in _list_tournament_notifications(match['event_id'])
+            if n.get('kind') == 'official_reminder'
+            and n.get('match_id') == match['id']
+        ),
+        None,
+    )
+    if existing:
+        kept = [
+            ln
+            for ln in (existing.get('message') or '').split('\n')
+            if not ln.startswith(prefix)
+        ]
+        existing['message'] = '\n'.join(kept + [line])
+        existing.pop('event_id', None)
+        _save_tournament_notifications(match['event_id'], [existing])
+    else:
+        notif = _tournament.official_reminder_notification(match, _now_iso())
+        notif['message'] = notif['message'] + '\n' + line
+        _save_tournament_notifications(match['event_id'], [notif])
+
+
+# --- Match action cores, shared by organiser and official endpoints.
+# `actor` is the audit attribution stamped on the record: the
+# organiser's name, or "Name — Role" for an official grant.
+
+def _do_record_toss(event_id: str, match: dict, winner: str, decision: str, actor: str) -> dict:
+    if decision not in ("bat", "bowl"):
+        raise HTTPException(status_code=400, detail="decision must be 'bat' or 'bowl'")
+    if winner not in (match.get('team_a'), match.get('team_b')):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Toss winner must be {match.get('team_a')} or {match.get('team_b')}",
+        )
+    if match.get('status') not in ('scheduled', 'toss'):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Toss cannot be recorded while the match is '{match.get('status')}'",
+        )
+    now = _now_iso()
+    match['toss'] = {
+        "winner": winner,
+        "decision": decision,
+        "recorded_by": actor,
+        "recorded_at": now,
+    }
+    match['status'] = 'toss'
+    _tournament.tick_checklist_item(match, 'toss_done', actor, now)
+    saved = _save_tournament_match(match)
+    _save_tournament_notifications(
+        event_id, [_tournament.toss_notification(saved, _now_iso())]
+    )
+    return saved
+
+
+def _do_set_playing_xi(match: dict, side: str, players_in: list, locked: bool, actor: str) -> dict:
+    if side not in ("team_a", "team_b"):
+        raise HTTPException(status_code=400, detail="side must be 'team_a' or 'team_b'")
+    if match.get('closed_at') or match.get('status') in ('completed', 'abandoned'):
+        raise HTTPException(status_code=409, detail="This match is finished")
+    players = []
+    for player in players_in:
+        name = (player.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Every player needs a name")
+        players.append({"id": player.get("id"), "name": name})
+    now = _now_iso()
+    xi = match.get('playing_xi') or {
+        "team_a": {"players": [], "locked": False, "locked_by": None, "locked_at": None},
+        "team_b": {"players": [], "locked": False, "locked_by": None, "locked_at": None},
+    }
+    xi[side] = {
+        "players": players,
+        "locked": bool(locked),
+        "locked_by": actor if locked else None,
+        "locked_at": now if locked else None,
+    }
+    match['playing_xi'] = xi
+    if xi['team_a'].get('locked') and xi['team_b'].get('locked'):
+        _tournament.tick_checklist_item(match, 'playing_xis_locked', actor, now)
+    else:
+        _tournament.untick_checklist_item(match, 'playing_xis_locked')
+    return _save_tournament_match(match)
+
+
+def _do_tick_checklist(match: dict, item_key: str, actor: str, note=None) -> dict:
+    if not _tournament.tick_checklist_item(
+        match, item_key, actor, _now_iso(), note=note
+    ):
+        raise HTTPException(status_code=404, detail=f"Checklist item '{item_key}' not found")
+    return _save_tournament_match(match)
+
+
+def _do_untick_checklist(match: dict, item_key: str) -> dict:
+    if not _tournament.untick_checklist_item(match, item_key):
+        raise HTTPException(status_code=404, detail=f"Checklist item '{item_key}' not found")
+    return _save_tournament_match(match)
+
+
+def _do_record_result(event_id: str, match: dict, payload, actor: str) -> dict:
+    if match.get('closed_at'):
+        raise HTTPException(status_code=409, detail="This match is closed")
+    if match.get('status') == 'abandoned':
+        raise HTTPException(status_code=409, detail="This match was abandoned")
+    try:
+        innings, result = _tournament.compute_result(
+            match,
+            [entry.model_dump() for entry in payload.innings],
+            outcome=payload.outcome,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    match['innings'] = innings
+    match['result'] = result
+    match['status'] = 'completed'
+    fields = payload.model_fields_set
+    if 'man_of_match' in fields:
+        match['man_of_match'] = payload.man_of_match
+    if 'top_batter' in fields:
+        match['top_batter'] = payload.top_batter.model_dump() if payload.top_batter else None
+    if 'top_bowler' in fields:
+        match['top_bowler'] = payload.top_bowler.model_dump() if payload.top_bowler else None
+    if 'result_photo_url' in fields and payload.result_photo_url:
+        match['result_photo_url'] = payload.result_photo_url
+    now = _now_iso()
+    match['result_entered_by'] = actor
+    match['result_entered_at'] = now
+    _tournament.tick_checklist_item(match, 'result_entered', actor, now)
+    if match.get('man_of_match'):
+        _tournament.tick_checklist_item(match, 'man_of_match_recorded', actor, now)
+    saved = _save_tournament_match(match)
+    _save_tournament_notifications(
+        event_id, [_tournament.result_notification(saved, _now_iso())]
+    )
+    return saved
+
+
+def _do_close_match(match: dict, actor: str) -> dict:
+    if match.get('closed_at'):
+        return match
+    remaining = _tournament.remaining_checklist_items(match)
+    if remaining:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Match cannot close until every checklist item is ticked",
+                "remaining": [
+                    {
+                        "key": item.get('key'),
+                        "section": item.get('section'),
+                        "label": item.get('label'),
+                    }
+                    for item in remaining
+                ],
+            },
+        )
+    match['closed_at'] = _now_iso()
+    match['closed_by'] = actor
+    return _save_tournament_match(match)
+
+
+async def _do_parse_result_photo(match: dict, file: UploadFile) -> dict:
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded photo is empty")
+    if len(image_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Photo is too large (10 MB maximum)")
+    content_type = file.content_type or "image/jpeg"
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Upload an image of the match summary")
+
+    notes = []
+    data_uri = (
+        f"data:{content_type};base64,"
+        + base64.b64encode(image_bytes).decode("ascii")
+    )
+    photo_url = None
+    try:
+        photo_url = upload_data_uri_to_cloudinary(data_uri, folder='match_results')
+    except Exception as e:
+        logger.warning(f"Result photo storage failed: {e}")
+        photo_url = None
+    if photo_url:
+        match['result_photo_url'] = photo_url
+    else:
+        notes.append(
+            "Photo could not be stored (Cloudinary unavailable) — "
+            "the parse still ran; result_photo_url was left unchanged"
+        )
+    # Photo stored before parsing, so a parse failure still keeps it.
+    _save_tournament_match(match)
+
+    try:
+        outcome = _parse_result_photo(image_bytes, content_type)
+    except _ResultPhotoNotConfiguredError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        )
+    except _ResultPhotoParseError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    match['result_photo_parsed'] = outcome['parsed']
+    _save_tournament_match(match)
+    return {
+        "parsed": outcome['parsed'],
+        "photo_url": match.get('result_photo_url'),
+        "notes": notes + list(outcome.get('notes') or []),
+    }
 
 
 @api_router.post("/events/{event_id}/matches/generate")
@@ -7306,7 +7686,12 @@ async def patch_tournament_match(event_id: str, match_id: str, payload: MatchPat
             **(match.get('officials') or {}),
         }
         for field in payload.officials.model_fields_set:
-            officials[field] = getattr(payload.officials, field)
+            new_name = getattr(payload.officials, field)
+            if (officials.get(field) or None) != (new_name or None):
+                # The grant was issued to the previous name — it must
+                # not keep working for whoever holds the old link.
+                _revoke_active_grants(event_id, match_id, role=field)
+            officials[field] = new_name
         match['officials'] = officials
     saved = _save_tournament_match(match)
     if payload.officials is not None:
@@ -7325,32 +7710,9 @@ async def record_match_toss(event_id: str, match_id: str, payload: TossRequest, 
     toss_done auto-ticked with who/when, toss template prepared."""
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    if payload.decision not in ("bat", "bowl"):
-        raise HTTPException(status_code=400, detail="decision must be 'bat' or 'bowl'")
-    if payload.winner not in (match.get('team_a'), match.get('team_b')):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Toss winner must be {match.get('team_a')} or {match.get('team_b')}",
-        )
-    if match.get('status') not in ('scheduled', 'toss'):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Toss cannot be recorded while the match is '{match.get('status')}'",
-        )
-    now = _now_iso()
-    match['toss'] = {
-        "winner": payload.winner,
-        "decision": payload.decision,
-        "recorded_by": payload.recorded_by,
-        "recorded_at": now,
-    }
-    match['status'] = 'toss'
-    _tournament.tick_checklist_item(match, 'toss_done', payload.recorded_by, now)
-    saved = _save_tournament_match(match)
-    _save_tournament_notifications(
-        event_id, [_tournament.toss_notification(saved, _now_iso())]
+    return _do_record_toss(
+        event_id, match, payload.winner, payload.decision, payload.recorded_by
     )
-    return saved
 
 
 @api_router.put("/events/{event_id}/matches/{match_id}/playing-xi")
@@ -7359,34 +7721,13 @@ async def set_match_playing_xi(event_id: str, match_id: str, payload: PlayingXIR
     the playing_xis_locked checklist item auto-ticks."""
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    if payload.side not in ("team_a", "team_b"):
-        raise HTTPException(status_code=400, detail="side must be 'team_a' or 'team_b'")
-    if match.get('closed_at') or match.get('status') in ('completed', 'abandoned'):
-        raise HTTPException(status_code=409, detail="This match is finished")
-    players = []
-    for player in payload.players:
-        name = (player.name or "").strip()
-        if not name:
-            raise HTTPException(status_code=400, detail="Every player needs a name")
-        players.append({"id": player.id, "name": name})
-    now = _now_iso()
-    locked_by = payload.locked_by or _tournament_actor(current_user)
-    xi = match.get('playing_xi') or {
-        "team_a": {"players": [], "locked": False, "locked_by": None, "locked_at": None},
-        "team_b": {"players": [], "locked": False, "locked_by": None, "locked_at": None},
-    }
-    xi[payload.side] = {
-        "players": players,
-        "locked": bool(payload.locked),
-        "locked_by": locked_by if payload.locked else None,
-        "locked_at": now if payload.locked else None,
-    }
-    match['playing_xi'] = xi
-    if xi['team_a'].get('locked') and xi['team_b'].get('locked'):
-        _tournament.tick_checklist_item(match, 'playing_xis_locked', locked_by, now)
-    else:
-        _tournament.untick_checklist_item(match, 'playing_xis_locked')
-    return _save_tournament_match(match)
+    return _do_set_playing_xi(
+        match,
+        payload.side,
+        [player.model_dump() for player in payload.players],
+        payload.locked,
+        payload.locked_by or _tournament_actor(current_user),
+    )
 
 
 @api_router.get("/events/{event_id}/checklist-template")
@@ -7414,20 +7755,14 @@ async def put_checklist_template(event_id: str, payload: ChecklistTemplateReques
 async def tick_match_checklist_item(event_id: str, match_id: str, item_key: str, payload: ChecklistTickRequest, current_user: dict = Depends(require_event_organizer)):
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    if not _tournament.tick_checklist_item(
-        match, item_key, payload.ticked_by, _now_iso(), note=payload.note
-    ):
-        raise HTTPException(status_code=404, detail=f"Checklist item '{item_key}' not found")
-    return _save_tournament_match(match)
+    return _do_tick_checklist(match, item_key, payload.ticked_by, note=payload.note)
 
 
 @api_router.post("/events/{event_id}/matches/{match_id}/checklist/{item_key}/untick")
 async def untick_match_checklist_item(event_id: str, match_id: str, item_key: str, current_user: dict = Depends(require_event_organizer)):
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    if not _tournament.untick_checklist_item(match, item_key):
-        raise HTTPException(status_code=404, detail=f"Checklist item '{item_key}' not found")
-    return _save_tournament_match(match)
+    return _do_untick_checklist(match, item_key)
 
 
 @api_router.post("/events/{event_id}/matches/{match_id}/status")
@@ -7456,40 +7791,9 @@ async def record_match_result(event_id: str, match_id: str, payload: MatchResult
     result-broadcast template is prepared (gated, not sent)."""
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    if match.get('closed_at'):
-        raise HTTPException(status_code=409, detail="This match is closed")
-    if match.get('status') == 'abandoned':
-        raise HTTPException(status_code=409, detail="This match was abandoned")
-    try:
-        innings, result = _tournament.compute_result(
-            match,
-            [entry.model_dump() for entry in payload.innings],
-            outcome=payload.outcome,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    match['innings'] = innings
-    match['result'] = result
-    match['status'] = 'completed'
-    fields = payload.model_fields_set
-    if 'man_of_match' in fields:
-        match['man_of_match'] = payload.man_of_match
-    if 'top_batter' in fields:
-        match['top_batter'] = payload.top_batter.model_dump() if payload.top_batter else None
-    if 'top_bowler' in fields:
-        match['top_bowler'] = payload.top_bowler.model_dump() if payload.top_bowler else None
-    if 'result_photo_url' in fields and payload.result_photo_url:
-        match['result_photo_url'] = payload.result_photo_url
-    now = _now_iso()
-    actor = _tournament_actor(current_user)
-    _tournament.tick_checklist_item(match, 'result_entered', actor, now)
-    if match.get('man_of_match'):
-        _tournament.tick_checklist_item(match, 'man_of_match_recorded', actor, now)
-    saved = _save_tournament_match(match)
-    _save_tournament_notifications(
-        event_id, [_tournament.result_notification(saved, _now_iso())]
+    return _do_record_result(
+        event_id, match, payload, _tournament_actor(current_user)
     )
-    return saved
 
 
 @api_router.post("/events/{event_id}/matches/{match_id}/abandon")
@@ -7521,26 +7825,7 @@ async def close_match(event_id: str, match_id: str, current_user: dict = Depends
     trail if a result is disputed."""
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    if match.get('closed_at'):
-        return match
-    remaining = _tournament.remaining_checklist_items(match)
-    if remaining:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "Match cannot close until every checklist item is ticked",
-                "remaining": [
-                    {
-                        "key": item.get('key'),
-                        "section": item.get('section'),
-                        "label": item.get('label'),
-                    }
-                    for item in remaining
-                ],
-            },
-        )
-    match['closed_at'] = _now_iso()
-    return _save_tournament_match(match)
+    return _do_close_match(match, _tournament_actor(current_user))
 
 
 @api_router.post("/events/{event_id}/matches/{match_id}/result/parse-photo")
@@ -7557,52 +7842,7 @@ async def parse_match_result_photo(event_id: str, match_id: str, file: UploadFil
     """
     await _require_tournament_owner(event_id, current_user)
     match = _load_tournament_match_or_404(event_id, match_id)
-    image_bytes = await file.read()
-    if not image_bytes:
-        raise HTTPException(status_code=400, detail="The uploaded photo is empty")
-    if len(image_bytes) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Photo is too large (10 MB maximum)")
-    content_type = file.content_type or "image/jpeg"
-    if not content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Upload an image of the match summary")
-
-    notes = []
-    data_uri = (
-        f"data:{content_type};base64,"
-        + base64.b64encode(image_bytes).decode("ascii")
-    )
-    photo_url = None
-    try:
-        photo_url = upload_data_uri_to_cloudinary(data_uri, folder='match_results')
-    except Exception as e:
-        logger.warning(f"Result photo storage failed: {e}")
-        photo_url = None
-    if photo_url:
-        match['result_photo_url'] = photo_url
-    else:
-        notes.append(
-            "Photo could not be stored (Cloudinary unavailable) — "
-            "the parse still ran; result_photo_url was left unchanged"
-        )
-    # Photo stored before parsing, so a parse failure still keeps it.
-    _save_tournament_match(match)
-
-    try:
-        outcome = _parse_result_photo(image_bytes, content_type)
-    except _ResultPhotoNotConfiguredError as e:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
-        )
-    except _ResultPhotoParseError as e:
-        raise HTTPException(status_code=502, detail=str(e))
-
-    match['result_photo_parsed'] = outcome['parsed']
-    _save_tournament_match(match)
-    return {
-        "parsed": outcome['parsed'],
-        "photo_url": match.get('result_photo_url'),
-        "notes": notes + list(outcome.get('notes') or []),
-    }
+    return await _do_parse_result_photo(match, file)
 
 
 @api_router.get("/events/{event_id}/points-table")
@@ -7638,6 +7878,193 @@ async def list_tournament_notifications(event_id: str, current_user: dict = Depe
     for notif in notifications:
         notif.pop('event_id', None)
     return {"notifications": notifications}
+
+
+# --- Official access: organiser grant management ---
+# Generate/regenerate/revoke a private link + PIN for one assigned
+# official. The plaintext token and PIN are returned exactly once,
+# in the creation response, for the organiser to copy and share
+# himself (e.g. WhatsApp). Nothing is sent to anyone.
+
+@api_router.get("/events/{event_id}/matches/{match_id}/official-access")
+async def list_official_access(event_id: str, match_id: str, current_user: dict = Depends(require_event_organizer)):
+    """Grants for this match — status only, never a secret."""
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    now = datetime.now(timezone.utc)
+    grants = [
+        _official_access.public_view(grant, match, now)
+        for grant in _list_official_grants(event_id, match_id)
+    ]
+    return {"grants": grants}
+
+
+@api_router.post("/events/{event_id}/matches/{match_id}/official-access")
+async def create_official_access(event_id: str, match_id: str, payload: OfficialAccessCreateRequest, current_user: dict = Depends(require_event_organizer)):
+    """Generate (or regenerate) the link + PIN for one official role.
+
+    Regenerating revokes the previous grant for that match + role,
+    so the old link and PIN stop working immediately.
+    """
+    await _require_tournament_owner(event_id, current_user)
+    match = _load_tournament_match_or_404(event_id, match_id)
+    if not _official_access.is_valid_role(payload.role):
+        raise HTTPException(status_code=400, detail=f"Unknown official role '{payload.role}'")
+    official_name = ((match.get('officials') or {}).get(payload.role) or '').strip()
+    if not official_name:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Assign a {_official_access.role_label(payload.role)} name first, then generate access",
+        )
+    _revoke_active_grants(event_id, match_id, role=payload.role)
+    now = datetime.now(timezone.utc)
+    grant, token, pin = _official_access.make_grant(
+        event_id=event_id,
+        match_id=match_id,
+        role=payload.role,
+        official_name=official_name,
+        now=now,
+    )
+    _save_official_grant(grant)
+    _refresh_official_reminder_with_link(match, grant, token)
+    frontend = os.getenv('FRONTEND_URL', 'https://thepowerauction.com').rstrip('/')
+    return {
+        "grant": _official_access.public_view(grant, match, now),
+        # Shown once, for the organiser to copy. Never stored,
+        # never returned again.
+        "token": token,
+        "pin": pin,
+        "path": f"/official/{token}",
+        "url": f"{frontend}/official/{token}",
+    }
+
+
+@api_router.delete("/events/{event_id}/matches/{match_id}/official-access/{role}")
+async def revoke_official_access(event_id: str, match_id: str, role: str, current_user: dict = Depends(require_event_organizer)):
+    await _require_tournament_owner(event_id, current_user)
+    _load_tournament_match_or_404(event_id, match_id)
+    if not _official_access.is_valid_role(role):
+        raise HTTPException(status_code=400, detail=f"Unknown official role '{role}'")
+    revoked = _revoke_active_grants(event_id, match_id, role=role)
+    return {"revoked": revoked}
+
+
+# --- Official access: the official's scoped match-day view ---
+# No account. Link token + PIN -> session, scoped server-side to the
+# grant's one match. There is deliberately no official route to
+# schedule editing, officials assignment, checklist-template editing,
+# match generation, abandoning, or any other match/event — those
+# endpoints require the organiser account and an official session
+# token is not accepted there.
+
+@api_router.get("/official-access/{token}")
+async def official_access_info(token: str):
+    """PIN screen context for a live link (name, role, fixture)."""
+    grant, match = _require_official_grant(token)
+    return {
+        "official_name": grant.get('official_name'),
+        "role": grant.get('role'),
+        "role_label": _official_access.role_label(grant.get('role') or ''),
+        "match": {
+            "match_number": match.get('match_number'),
+            "group": match.get('group'),
+            "team_a": match.get('team_a'),
+            "team_b": match.get('team_b'),
+            "date": match.get('date'),
+            "start_time": match.get('start_time'),
+            "venue": match.get('venue'),
+        },
+    }
+
+
+@api_router.post("/official-access/{token}/verify")
+async def official_access_verify(token: str, payload: OfficialPinVerifyRequest):
+    """PIN check with rate limiting: 5 wrong attempts lock PIN
+    entry for 15 minutes. Correct PIN issues the session."""
+    grant, match = _require_official_grant(token)
+    now = datetime.now(timezone.utc)
+    locked = _official_access.pin_locked_until(grant, now)
+    if locked:
+        minutes = max(1, int((locked - now).total_seconds() // 60) + 1)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many wrong PIN attempts — try again in about {minutes} minute(s), or ask the organiser to regenerate your access",
+        )
+    if not _official_access.verify_pin(grant, payload.pin):
+        locked_now = _official_access.register_failed_pin(grant, now)
+        _save_official_grant(grant)
+        if locked_now:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many wrong PIN attempts — PIN entry is locked for 15 minutes",
+            )
+        raise HTTPException(status_code=401, detail="Wrong PIN — check and try again")
+    session = _official_access.start_session(grant, match, now)
+    _save_official_grant(grant)
+    payload_out = _official_match_payload(grant, match)
+    payload_out["session_token"] = session
+    payload_out["session_expires_at"] = grant.get('session_expires_at')
+    return payload_out
+
+
+@api_router.get("/official-access/{token}/match")
+async def official_get_match(token: str, request: Request):
+    grant, match, _actor = _require_official_session(token, request)
+    return _official_match_payload(grant, match)
+
+
+@api_router.post("/official-access/{token}/toss")
+async def official_record_toss(token: str, payload: TossRequest, request: Request):
+    grant, match, actor = _require_official_session(token, request)
+    saved = _do_record_toss(match['event_id'], match, payload.winner, payload.decision, actor)
+    return _official_match_payload(grant, saved)
+
+
+@api_router.put("/official-access/{token}/playing-xi")
+async def official_set_playing_xi(token: str, payload: PlayingXIRequest, request: Request):
+    grant, match, actor = _require_official_session(token, request)
+    saved = _do_set_playing_xi(
+        match,
+        payload.side,
+        [player.model_dump() for player in payload.players],
+        payload.locked,
+        actor,
+    )
+    return _official_match_payload(grant, saved)
+
+
+@api_router.post("/official-access/{token}/checklist/{item_key}/tick")
+async def official_tick_checklist(token: str, item_key: str, payload: ChecklistTickRequest, request: Request):
+    grant, match, actor = _require_official_session(token, request)
+    saved = _do_tick_checklist(match, item_key, actor, note=payload.note)
+    return _official_match_payload(grant, saved)
+
+
+@api_router.post("/official-access/{token}/checklist/{item_key}/untick")
+async def official_untick_checklist(token: str, item_key: str, request: Request):
+    grant, match, actor = _require_official_session(token, request)
+    saved = _do_untick_checklist(match, item_key)
+    return _official_match_payload(grant, saved)
+
+
+@api_router.post("/official-access/{token}/result")
+async def official_record_result(token: str, payload: MatchResultRequest, request: Request):
+    grant, match, actor = _require_official_session(token, request)
+    saved = _do_record_result(match['event_id'], match, payload, actor)
+    return _official_match_payload(grant, saved)
+
+
+@api_router.post("/official-access/{token}/result/parse-photo")
+async def official_parse_result_photo(token: str, request: Request, file: UploadFile = File(...)):
+    grant, match, _actor = _require_official_session(token, request)
+    return await _do_parse_result_photo(match, file)
+
+
+@api_router.post("/official-access/{token}/close")
+async def official_close_match(token: str, request: Request):
+    grant, match, actor = _require_official_session(token, request)
+    saved = _do_close_match(match, actor)
+    return _official_match_payload(grant, saved)
 
 
 @api_router.get("/analytics/event/{event_id}", response_model=AuctionAnalytics)

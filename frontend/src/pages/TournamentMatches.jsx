@@ -11,7 +11,7 @@ import PageHeader from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { CalendarDays, ExternalLink, Pencil, Plus, Save, Trash2, Trophy } from 'lucide-react';
+import { CalendarDays, ExternalLink, KeyRound, Pencil, Plus, Save, Trash2, Trophy } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import {
@@ -27,6 +27,7 @@ import {
   StatusBadge,
 } from '@/components/tournament/TournamentBits';
 import MatchEditForm from '@/components/tournament/MatchEditForm';
+import OfficialAccessPanel from '@/components/tournament/OfficialAccessPanel';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -115,6 +116,7 @@ export default function TournamentMatches() {
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [accessId, setAccessId] = useState(null);
   const [savingId, setSavingId] = useState(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
 
@@ -340,6 +342,17 @@ export default function TournamentMatches() {
                                 size="sm"
                                 variant="ghost"
                                 onClick={() =>
+                                  setAccessId(accessId === match.id ? null : match.id)
+                                }
+                                className="text-white/70 hover:text-white"
+                                aria-label={`Official access for match ${match.match_number}`}
+                              >
+                                <KeyRound className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
                                   setEditingId(editingId === match.id ? null : match.id)
                                 }
                                 className="text-white/70 hover:text-white"
@@ -358,6 +371,15 @@ export default function TournamentMatches() {
                           <div className="mt-2 pl-10 sm:max-w-xs">
                             <ChecklistProgress match={match} showLabel={false} />
                           </div>
+                          {accessId === match.id && (
+                            <div className="pl-10">
+                              <OfficialAccessPanel
+                                eventId={eventId}
+                                match={match}
+                                headers={headers}
+                              />
+                            </div>
+                          )}
                           {editingId === match.id && (
                             <MatchEditForm
                               match={match}
