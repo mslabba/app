@@ -1,5 +1,8 @@
 import jsPDF from 'jspdf';
 import { buildTeamRosterDoc } from './teamRosterPdf';
+import { buildHighestSoldPlayersDoc } from './highestSoldPlayersPdf';
+import { rankHighestSoldPlayers } from '../lib/highestSoldPlayers';
+import { convertGoogleDriveUrl } from './imageUtils';
 
 /**
  * Load an image and convert it to base64 data URL
@@ -160,6 +163,66 @@ export const generateTeamRosterPDF = async (team, players, categories, event) =>
   });
 
   const fileName = `${team.name.replace(/[^a-z0-9]/gi, '_')}_Roster_${new Date().toISOString().split('T')[0]}.pdf`;
+  doc.save(fileName);
+};
+
+/**
+ * Generate the Highest Sold Players PDF for an event.
+ * Ranking and design live in lib/highestSoldPlayers.js and
+ * utils/highestSoldPlayersPdf.js; this wrapper loads only the
+ * shown players' photos and represented teams' logos.
+ */
+export const generateHighestSoldPlayersPDF = async (
+  players,
+  teams,
+  categories,
+  event,
+  limit = '10'
+) => {
+  const entries = rankHighestSoldPlayers(players, teams, categories, limit);
+  const [fonts, powerAuctionLogo, eventLogo] = await Promise.all([
+    loadRosterFonts(),
+    loadImageAsset('/images/powerauction-logo.png'),
+    loadImageAsset(convertGoogleDriveUrl(event?.logo_url)),
+  ]);
+
+  const playerPhotos = {};
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (!entry.photoUrl) return;
+      const photo = await loadImageAsset(convertGoogleDriveUrl(entry.photoUrl), {
+        square: true,
+      });
+      if (photo) playerPhotos[entry.id] = photo;
+    })
+  );
+
+  const teamLogos = {};
+  const representedTeams = new Map();
+  entries.forEach((entry) => {
+    if (entry.teamId && entry.teamLogoUrl) {
+      representedTeams.set(entry.teamId, entry.teamLogoUrl);
+    }
+  });
+  await Promise.all(
+    [...representedTeams.entries()].map(async ([teamId, logoUrl]) => {
+      const logo = await loadImageAsset(convertGoogleDriveUrl(logoUrl));
+      if (logo) teamLogos[teamId] = logo;
+    })
+  );
+
+  const doc = buildHighestSoldPlayersDoc(players, teams, categories, event, {
+    fonts,
+    powerAuctionLogo,
+    eventLogo,
+    playerPhotos,
+    teamLogos,
+    limit,
+  });
+
+  const eventName = (event?.name || 'Auction_Event').replace(/[^a-z0-9]/gi, '_');
+  const limitName = limit === 'all' ? 'All' : `Top_${limit}`;
+  const fileName = `${eventName}_${limitName}_Highest_Sold_Players_${new Date().toISOString().split('T')[0]}.pdf`;
   doc.save(fileName);
 };
 
