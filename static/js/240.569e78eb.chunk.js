@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunkfrontend=self.webpackChunkfrontend||[]).push([[240],{8240:(e,f,t)=>{e.exports=t.p+"static/media/43adbc7c773ef89f.fa1862fac4deedf838db.ttf"}}]);
