@@ -106,27 +106,81 @@ describe('buildRosterModel', () => {
     },
   };
 
-  it('groups in configured category order, sold price descending inside', () => {
+  it('orders categories by base price descending, players by base price descending', () => {
+    // Configured out of price order on purpose: B, Icon, A.
+    const pricedCategories = [
+      { id: 'b', name: 'Category B', color: '#2563eb', base_price: 5000 },
+      { id: 'icon', name: 'Icon', color: '#d9a420', base_price: 50000 },
+      { id: 'a', name: 'Category A', color: '#e11d2e', base_price: 20000 },
+    ];
     const model = buildRosterModel(team, [
-      player({ id: '1', name: 'Cheap A', category_id: 'a', sold_price: 8000 }),
-      player({ id: '2', name: 'Icon Star', category_id: 'icon', sold_price: 52000, is_captain: true }),
-      player({ id: '3', name: 'Pricey A', category_id: 'a', sold_price: 31000 }),
-      player({ id: '4', name: 'Bee', category_id: 'b', sold_price: 9000 }),
-    ], categories, event);
+      player({ id: '1', name: 'Bee', category_id: 'b', base_price: 5000, sold_price: 9000 }),
+      player({ id: '2', name: 'Icon Star', category_id: 'icon', base_price: 50000, sold_price: 52000, is_captain: true }),
+      player({ id: '3', name: 'Regular A', category_id: 'a', base_price: 20000, sold_price: 31000 }),
+      // Hand-set higher base price: listed before Regular A despite
+      // the lower sold price.
+      player({ id: '4', name: 'Premium A', category_id: 'a', base_price: 25000, sold_price: 26000 }),
+    ], pricedCategories, event);
 
+    expect(model.hasCategories).toBe(true);
     expect(model.groups.map((g) => g.category.name)).toEqual(['Icon', 'Category A', 'Category B']);
-    expect(model.groups[1].players.map((p) => p.name)).toEqual(['Pricey A', 'Cheap A']);
-    expect(model.groups[1].subtotal).toBe(39000);
-    expect(model.totalSpent).toBe(100000);
-    expect(model.remaining).toBe(150000); // budget - spent fallback
+    expect(model.groups.map((g) => g.basePrice)).toEqual([50000, 25000, 5000]);
+    expect(model.groups[1].players.map((p) => p.name)).toEqual(['Premium A', 'Regular A']);
+    expect(model.groups[1].subtotal).toBe(57000);
+    expect(model.totalSpent).toBe(118000);
+    expect(model.remaining).toBe(132000); // budget - spent fallback
     expect(model.topPrice).toBe(52000);
     expect(model.groups[0].players[0].isIcon).toBe(true);
     expect(model.groups[0].players[0].isCaptain).toBe(true);
   });
 
+  it('ranks a category by its priciest player when player base prices differ', () => {
+    const model = buildRosterModel(team, [
+      player({ id: '1', name: 'Icon Star', category_id: 'icon', base_price: 50000, sold_price: 52000 }),
+      // Category A configured at ₹10,000 but one player hand-set to
+      // ₹60,000 — the category outranks Icon.
+      player({ id: '2', name: 'Hand-set A', category_id: 'a', base_price: 60000, sold_price: 61000 }),
+      player({ id: '3', name: 'Regular A', category_id: 'a', base_price: 10000, sold_price: 12000 }),
+    ], [
+      { id: 'icon', name: 'Icon', color: '#d9a420', base_price: 50000 },
+      { id: 'a', name: 'Category A', color: '#e11d2e', base_price: 10000 },
+    ], event);
+
+    expect(model.groups.map((g) => g.category.name)).toEqual(['Category A', 'Icon']);
+    expect(model.groups[0].basePrice).toBe(60000);
+  });
+
+  it('keeps configured order between categories with equal base prices', () => {
+    const model = buildRosterModel(team, [
+      player({ id: '1', name: 'Bee', category_id: 'b', base_price: 5000 }),
+      player({ id: '2', name: 'Ay', category_id: 'a', base_price: 5000 }),
+    ], categories, event); // no configured base prices, equal player bases
+
+    expect(model.groups.map((g) => g.category.name)).toEqual(['Category A', 'Category B']);
+  });
+
+  it('no categories: one flat list by player base price, sold price as tiebreak', () => {
+    const model = buildRosterModel(team, [
+      player({ id: '1', name: 'Cheap', category_id: null, base_price: 5000, sold_price: 40000 }),
+      player({ id: '2', name: 'Dear Low Sold', category_id: null, base_price: 30000, sold_price: 31000 }),
+      player({ id: '3', name: 'Dear High Sold', category_id: null, base_price: 30000, sold_price: 45000 }),
+      player({ id: '4', name: 'Mid', category_id: null, base_price: 10000, sold_price: 10000 }),
+    ], [], event);
+
+    expect(model.hasCategories).toBe(false);
+    expect(model.groups).toHaveLength(1);
+    expect(model.groups[0].players.map((p) => p.name)).toEqual([
+      'Dear High Sold',
+      'Dear Low Sold',
+      'Mid',
+      'Cheap',
+    ]);
+  });
+
   it('keeps players whose category is missing or unknown (old export dropped them)', () => {
     const model = buildRosterModel(team, [
-      player({ id: '1', name: 'No Category', category_id: null }),
+      // Highest base price in the squad, but uncategorised stays last.
+      player({ id: '1', name: 'No Category', category_id: null, base_price: 99000 }),
       player({ id: '2', name: 'Stale Category', category_id: 'deleted-id' }),
       player({ id: '3', name: 'Named Category', category_id: null, registration_category: 'Category B' }),
     ], categories, event);
@@ -219,5 +273,60 @@ describe('buildTeamRosterDoc', () => {
     expect(texts).toContain('No players bought yet.');
     expect(texts.some((t) => t.startsWith('Rs. '))).toBe(true);
     expect(doc.internal.getNumberOfPages()).toBe(1);
+  });
+
+  it('leads the header with the team logo beside the team name; PowerAuction last in the footer', () => {
+    const doc = buildTeamRosterDoc(team, squad(3), categories, event, {
+      teamLogo: { data: 'TEAMLOGO', format: 'PNG', width: 200, height: 200 },
+      eventLogo: { data: 'EVENTLOGO', format: 'PNG', width: 200, height: 200 },
+      powerAuctionLogo: { data: 'PALOGO', format: 'PNG', width: 200, height: 200 },
+    });
+    const images = doc.calls.filter(([m]) => m === 'addImage');
+    // Team logo in the header band, at the left beside the team name.
+    const teamImages = images.filter(([, data]) => data === 'TEAMLOGO');
+    expect(teamImages.length).toBeGreaterThan(0);
+    expect(teamImages[0][3]).toBeGreaterThanOrEqual(12); // x = margin (+ tile padding)
+    expect(teamImages[0][3]).toBeLessThan(20);
+    expect(teamImages[0][4]).toBeLessThan(34); // y inside the header band
+    // PowerAuction logo only in the footer, never in the header.
+    const paImages = images.filter(([, data]) => data === 'PALOGO');
+    expect(paImages.length).toBeGreaterThan(0);
+    paImages.forEach(([, , , , y]) => expect(y).toBeGreaterThan(280));
+
+    const texts = doc.calls.filter(([m]) => m === 'text').map(([, t]) => String(t));
+    expect(texts).toContain('TEAM ROSTER');
+    expect(texts.some((t) => t.startsWith('POWERACTION'))).toBe(false);
+    expect(texts).toContain('Powered by PowerAuction');
+    expect(texts).toContain('FIGLEAVES');
+  });
+
+  it('draws an initials avatar beside the team name when the team has no logo', () => {
+    const doc = buildTeamRosterDoc(
+      { ...team, name: 'Figleaves United' },
+      squad(3),
+      categories,
+      event,
+      {}
+    );
+    const headerTexts = doc.calls
+      .filter(([m]) => m === 'text')
+      .filter(([, , , y]) => y < 34)
+      .map(([, t]) => String(t));
+    expect(headerTexts).toContain('FU');
+    expect(headerTexts).toContain('FIGLEAVES UNITED');
+  });
+
+  it('renders one flat list with no group band when there are no categories', () => {
+    const doc = buildTeamRosterDoc(team, [
+      player({ id: '1', name: 'Cheap', category_id: null, base_price: 5000, sold_price: 40000 }),
+      player({ id: '2', name: 'Dearest', category_id: null, base_price: 30000, sold_price: 31000 }),
+      player({ id: '3', name: 'Mid', category_id: null, base_price: 10000, sold_price: 10000 }),
+    ], [], event, {});
+    const texts = doc.calls.filter(([m]) => m === 'text').map(([, t]) => String(t));
+    expect(texts.some((t) => t.includes('UNCATEGORISED'))).toBe(false);
+    const order = ['Dearest', 'Mid', 'Cheap'].map((name) => texts.indexOf(name));
+    expect(order[0]).toBeGreaterThanOrEqual(0);
+    expect(order[0]).toBeLessThan(order[1]);
+    expect(order[1]).toBeLessThan(order[2]);
   });
 });
