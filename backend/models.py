@@ -821,6 +821,13 @@ class MatchResultRequest(BaseModel):
 class MatchAbandonRequest(BaseModel):
     reason: Optional[str] = None
 
+# Official access (private link + PIN per official, no account).
+class OfficialAccessCreateRequest(BaseModel):
+    role: str  # one of app.tournament.OFFICIAL_ROLES keys
+
+class OfficialPinVerifyRequest(BaseModel):
+    pin: str
+
 # Analytics Models
 class TeamAnalytics(BaseModel):
     team_id: str

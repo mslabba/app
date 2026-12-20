@@ -361,6 +361,38 @@ class TournamentNotification(Base):
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
+class TournamentOfficialAccessGrant(Base):
+    """Private link + PIN grant for one official on one match.
+
+    Document-shaped like TournamentMatch for Firestore parity: the
+    full grant record (hashes only — never a plaintext token or PIN)
+    lives in `data` JSONB, identical to the Firestore
+    `tournament_official_access_grants` document. event_id / match_id
+    / role / token_hash are lifted into columns for lookup; token_hash
+    is unique so a link resolves to exactly one grant.
+    """
+
+    __tablename__ = "tournament_official_access_grants"
+    __table_args__ = (
+        Index("ix_tournament_official_access_event_id", "event_id"),
+        Index("ix_tournament_official_access_match_id", "match_id"),
+        UniqueConstraint(
+            "token_hash", name="uq_tournament_official_access_token_hash"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("events.id"), nullable=False
+    )
+    match_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
 class AuctionState(Base):
     __tablename__ = "auction_states"
 

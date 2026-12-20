@@ -53,6 +53,7 @@ from app.models import (
     TournamentChecklistTemplate,
     TournamentMatch,
     TournamentNotification,
+    TournamentOfficialAccessGrant,
     User,
     Voucher,
 )
@@ -1598,6 +1599,12 @@ def replace_tournament_matches(
     now = datetime.now(timezone.utc)
     with _session() as s:
         for row in s.scalars(
+            select(TournamentOfficialAccessGrant).where(
+                TournamentOfficialAccessGrant.event_id == event_id
+            )
+        ).all():
+            s.delete(row)
+        for row in s.scalars(
             select(TournamentNotification).where(
                 TournamentNotification.event_id == event_id
             )
@@ -1704,6 +1711,71 @@ def save_tournament_notifications(
                 row.data = merged
         s.commit()
         return [dict(n) for n in notifications]
+
+
+def list_official_access_grants(
+    event_id: str, match_id: str
+) -> list[dict[str, Any]]:
+    with _session() as s:
+        rows = s.scalars(
+            select(TournamentOfficialAccessGrant)
+            .where(
+                TournamentOfficialAccessGrant.event_id == event_id,
+                TournamentOfficialAccessGrant.match_id == match_id,
+            )
+            .order_by(TournamentOfficialAccessGrant.created_at)
+        ).all()
+        return [dict(r.data or {}) for r in rows]
+
+
+def get_official_access_grant_by_token_hash(
+    token_hash: str,
+) -> Optional[dict[str, Any]]:
+    with _session() as s:
+        row = s.scalars(
+            select(TournamentOfficialAccessGrant).where(
+                TournamentOfficialAccessGrant.token_hash == token_hash
+            )
+        ).first()
+        return dict(row.data or {}) if row else None
+
+
+def save_official_access_grant(grant: dict[str, Any]) -> dict[str, Any]:
+    """Upsert one grant record (keyed by grant id)."""
+    now = datetime.now(timezone.utc)
+    with _session() as s:
+        row = s.get(TournamentOfficialAccessGrant, grant["id"])
+        if row is None:
+            row = TournamentOfficialAccessGrant(
+                id=grant["id"],
+                event_id=grant["event_id"],
+                match_id=grant["match_id"],
+                role=grant.get("role") or "",
+                token_hash=grant.get("token_hash") or "",
+                data=grant,
+                created_at=now,
+                updated_at=now,
+            )
+            s.add(row)
+        else:
+            row.role = grant.get("role") or row.role
+            row.data = grant
+            row.updated_at = now
+        s.commit()
+        return dict(grant)
+
+
+def delete_official_access_grants_for_event(event_id: str) -> None:
+    """Force-regenerating matches kills every grant for the event —
+    they point at match ids that no longer exist."""
+    with _session() as s:
+        for row in s.scalars(
+            select(TournamentOfficialAccessGrant).where(
+                TournamentOfficialAccessGrant.event_id == event_id
+            )
+        ).all():
+            s.delete(row)
+        s.commit()
 
 
 def get_payment(order_id: str) -> Optional[dict[str, Any]]:
