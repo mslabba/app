@@ -1,13 +1,16 @@
 /**
- * Team roster PDF export — modern redesign (20 Dec 2026).
+ * Team roster PDF export — modern redesign (20 Dec 2026), ordering
+ * and branding refinements same day.
  *
  * A print-ready A4 roster a team owner can proudly share after the
- * auction: dark PowerAuction header band with the real red-triangle
- * logo, a squad summary strip (players, spent, purse remaining,
- * budget), then the squad grouped by category (category order as
- * configured, sold price descending inside each group) with photo,
- * serial number, role, contact, custom registration fields, base
- * price and sold price.
+ * auction: dark header band led by the team logo beside the team
+ * name, a squad summary strip (players, spent, purse remaining,
+ * budget), then the squad grouped by category — highest base price
+ * category first, players by base price descending inside each group
+ * (one flat base-price-ordered list when the event has no
+ * categories) — with photo, serial number, role, contact, custom
+ * registration fields, base price and sold price. PowerAuction
+ * branding sits last, in the footer.
  *
  * Why a separate module: this file has no asset imports (fonts and
  * images arrive as data from the caller), so it can be unit-tested
@@ -91,12 +94,19 @@ const resolveCategory = (player, categories) => {
 
 /**
  * Shape team/players/categories/event into the roster model the PDF
- * draws: ordered category groups (configured order, uncategorised
- * last — the old export silently dropped players whose category id
- * was not in the list), players by sold price descending, summary
- * totals, and each player's custom registration fields (issue #68:
- * the Excel export had them, the PDF did not; the data is already on
- * the player objects at generation time, so no backend work needed).
+ * draws: category groups ordered by base price descending (highest
+ * first — a category ranks by the highest base price attached to it:
+ * its configured base price or its priciest player's base price,
+ * whichever is higher, so hand-set player base prices can lift a
+ * category; ties keep the configured order), players by base price
+ * descending inside each group (sold price descending as tiebreak),
+ * uncategorised players last in their own group (the old export
+ * silently dropped players whose category id was not in the list),
+ * summary totals, and each player's custom registration fields
+ * (issue #68: the Excel export had them, the PDF did not; the data
+ * is already on the player objects at generation time, so no backend
+ * work needed). With no categories at all, `hasCategories` is false
+ * and the single group is one flat base-price-ordered list.
  */
 export function buildRosterModel(team, players, categories, event) {
   const safePlayers = Array.isArray(players) ? players : [];
@@ -117,6 +127,7 @@ export function buildRosterModel(team, players, categories, event) {
       ...player,
       category,
       price: playerPrice(player),
+      basePrice: Number(player.base_price) || 0,
       serial: formatSerialNumber(player.serial_number),
       customFields,
       isIcon: /icon/i.test(category?.name || ''),
@@ -139,14 +150,32 @@ export function buildRosterModel(team, players, categories, event) {
     .filter((group) => group.players.length > 0)
     .map((group) => {
       const sorted = [...group.players].sort(
-        (a, b) => b.price - a.price || String(a.name).localeCompare(String(b.name))
+        (a, b) =>
+          b.basePrice - a.basePrice ||
+          b.price - a.price ||
+          String(a.name).localeCompare(String(b.name))
       );
       return {
         ...group,
         players: sorted,
         subtotal: sorted.reduce((sum, p) => sum + p.price, 0),
+        // Ordering key: highest base price attached to the category —
+        // its configured base price or its priciest player's.
+        basePrice: Math.max(
+          Number(group.category.base_price) || 0,
+          ...sorted.map((p) => p.basePrice)
+        ),
+        isUncategorised: group.category.id === 'uncategorised',
       };
-    });
+    })
+    // Highest base price category first; uncategorised always last.
+    // Array.prototype.sort is stable, so equal base prices keep the
+    // configured category order.
+    .sort(
+      (a, b) =>
+        Number(a.isUncategorised) - Number(b.isUncategorised) ||
+        b.basePrice - a.basePrice
+    );
 
   const totalSpent = enriched.reduce((sum, p) => sum + p.price, 0);
   const budget = Number(team?.budget) || 0;
@@ -162,6 +191,9 @@ export function buildRosterModel(team, players, categories, event) {
     eventName: event?.name || 'Auction Event',
     eventDate: event?.date || event?.event_date || event?.auction_date || '',
     groups,
+    // False when no player belongs to a real category: the roster is
+    // then one flat list ordered by player base price, no group band.
+    hasCategories: groups.some((group) => !group.isUncategorised),
     playerCount: enriched.length,
     maxSquadSize: team?.max_squad_size || null,
     budget,
@@ -253,6 +285,19 @@ export function buildTeamRosterDoc(team, players, categories, event, assets = {}
     }
   };
 
+  // Team mark beside the team name: the team logo, or an initials
+  // avatar in the team colour when the team has no logo.
+  const drawTeamMark = (x, y, size, radius = 3) => {
+    if (assets.teamLogo?.data) {
+      drawLogoTile(assets.teamLogo, x, y, size, radius);
+      return;
+    }
+    doc.setFillColor(...accent);
+    doc.roundedRect(x, y, size, size, radius, radius, 'F');
+    setText(size * 0.8, 'bold', WHITE);
+    doc.text(initialsOf(model.teamName), x + size / 2, y + size * 0.66, { align: 'center' });
+  };
+
   // ---------- Header band (page 1) ----------
   const headerHeight = 34;
   doc.setFillColor(...INK);
@@ -271,14 +316,17 @@ export function buildTeamRosterDoc(team, players, categories, event, assets = {}
   doc.setFillColor(...accent);
   doc.rect(0, headerHeight, pageWidth, 1.1, 'F');
 
-  drawLogoTile(assets.powerAuctionLogo, margin, 9, 16);
+  // Team logo leads the header, beside the team name. PowerAuction
+  // branding comes last, in the footer.
+  const teamMarkSize = 22;
+  drawTeamMark(margin, (headerHeight - teamMarkSize) / 2, teamMarkSize, 4);
 
-  const titleX = margin + 21;
-  const rightTilesWidth = (assets.teamLogo?.data ? 20 : 0) + (assets.eventLogo?.data ? 15 : 0) + 6;
+  const titleX = margin + teamMarkSize + 5;
+  const rightTilesWidth = (assets.eventLogo?.data ? 15 : 0) + 6;
   const titleMaxWidth = pageWidth - margin - rightTilesWidth - titleX;
 
   setText(7.5, 'bold', [248, 113, 133]);
-  doc.text('POWERACTION  •  TEAM ROSTER', titleX, 11.5, { charSpace: 0.6 });
+  doc.text('TEAM ROSTER', titleX, 11.5, { charSpace: 0.6 });
 
   const teamNameSize = fitSize(model.teamName.toUpperCase(), titleMaxWidth, 24, 13, 'bold');
   setText(teamNameSize, 'bold', WHITE);
@@ -290,16 +338,9 @@ export function buildTeamRosterDoc(team, players, categories, event, assets = {}
   setText(9, 'normal', [203, 213, 225]);
   doc.text(truncate(eventLine, titleMaxWidth, 9, 'normal'), titleX, 27.5);
 
-  // Team / event logos on the right of the band.
-  let tileX = pageWidth - margin;
-  if (assets.teamLogo?.data) {
-    tileX -= 20;
-    drawLogoTile(assets.teamLogo, tileX, 7, 20, 4);
-    tileX -= 3;
-  }
+  // Event logo on the right of the band.
   if (assets.eventLogo?.data) {
-    tileX -= 15;
-    drawLogoTile(assets.eventLogo, tileX, 9.5, 15, 3);
+    drawLogoTile(assets.eventLogo, pageWidth - margin - 15, 9.5, 15, 3);
   }
 
   // ---------- Summary strip ----------
@@ -362,7 +403,7 @@ export function buildTeamRosterDoc(team, players, categories, event, assets = {}
     doc.rect(0, 0, pageWidth, 16, 'F');
     doc.setFillColor(...accent);
     doc.rect(0, 16, pageWidth, 1, 'F');
-    drawLogoTile(assets.powerAuctionLogo, margin, 3.5, 9, 2);
+    drawTeamMark(margin, 3.5, 9, 2);
     setText(11, 'bold', WHITE);
     doc.text(truncate(model.teamName.toUpperCase(), 120, 11, 'bold'), margin + 12, 8);
     setText(7.5, 'normal', [203, 213, 225]);
@@ -507,24 +548,26 @@ export function buildTeamRosterDoc(team, players, categories, event, assets = {}
     doc.text('No players bought yet.', pageWidth / 2, y + 14, { align: 'center' });
   }
 
+  // With categories, each group gets its band; without, the squad is
+  // one flat list ordered by player base price, no band.
   model.groups.forEach((group) => {
     // Keep the band with at least its first row.
-    if (y + 7 + 12.5 > footerTop) {
+    if (model.hasCategories && y + 7 + 12.5 > footerTop) {
       doc.addPage();
       drawContinuationHeader();
     }
-    drawGroupBand(group);
+    if (model.hasCategories) drawGroupBand(group);
     group.players.forEach((player, index) => {
       if (y + playerRowHeight(player) > footerTop) {
         doc.addPage();
         drawContinuationHeader();
-        drawGroupBand(group, true);
+        if (model.hasCategories) drawGroupBand(group, true);
       }
       drawPlayerRow(player, index);
     });
   });
 
-  // ---------- Footer on every page ----------
+  // ---------- Footer on every page (PowerAuction comes last) ----------
   const totalPages = doc.internal.getNumberOfPages();
   const generated = new Date().toLocaleDateString('en-IN', {
     day: 'numeric',
@@ -551,9 +594,9 @@ export function buildTeamRosterDoc(team, players, categories, event, assets = {}
       }
     }
     setText(7, semi, INK_SOFT);
-    doc.text('Generated with PowerAuction', margin + 6.5, pageHeight - 5.8);
+    doc.text('Powered by PowerAuction', margin + 6.5, pageHeight - 5.8);
     setText(7, 'normal', MUTED);
-    doc.text(`thepowerauction.com  •  ${generated}`, margin + 44, pageHeight - 5.8);
+    doc.text(`thepowerauction.com  •  ${generated}`, margin + 47, pageHeight - 5.8);
     doc.text(`Page ${page} of ${totalPages}`, pageWidth - margin, pageHeight - 5.8, {
       align: 'right',
     });
