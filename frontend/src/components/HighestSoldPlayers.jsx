@@ -31,23 +31,42 @@ const initialsOf = (name) =>
 
 const medalStyles = {
   1: {
-    row: 'border-amber-300/50 bg-amber-400/10',
-    rank: 'bg-amber-400 text-amber-950 shadow-amber-950/30',
+    row: 'border-amber-300/70 shadow-[0_10px_36px_-12px_rgba(245,158,11,0.65)]',
+    rowBackground:
+      'linear-gradient(100deg, rgba(251,191,36,0.34), rgba(249,115,22,0.20) 55%, rgba(225,29,46,0.14))',
+    rank: 'text-amber-950 ring-2 ring-white/80',
+    rankBackground: 'linear-gradient(140deg, #fde68a, #f59e0b 60%, #d97706)',
+    price: 'text-amber-300',
     label: 'Gold',
   },
   2: {
-    row: 'border-slate-300/40 bg-slate-300/10',
-    rank: 'bg-slate-300 text-slate-950 shadow-slate-950/30',
+    row: 'border-slate-200/60 shadow-[0_10px_36px_-14px_rgba(148,163,184,0.7)]',
+    rowBackground:
+      'linear-gradient(100deg, rgba(226,232,240,0.30), rgba(148,163,184,0.18) 55%, rgba(56,189,248,0.14))',
+    rank: 'text-slate-950 ring-2 ring-white/80',
+    rankBackground: 'linear-gradient(140deg, #f8fafc, #cbd5e1 60%, #94a3b8)',
+    price: 'text-slate-100',
     label: 'Silver',
   },
   3: {
-    row: 'border-orange-400/40 bg-orange-500/10',
-    rank: 'bg-orange-500 text-white shadow-orange-950/30',
+    row: 'border-orange-300/60 shadow-[0_10px_36px_-12px_rgba(249,115,22,0.6)]',
+    rowBackground:
+      'linear-gradient(100deg, rgba(251,146,60,0.32), rgba(234,88,12,0.20) 55%, rgba(190,24,93,0.14))',
+    rank: 'text-white ring-2 ring-white/70',
+    rankBackground: 'linear-gradient(140deg, #fdba74, #ea580c 60%, #9a3412)',
+    price: 'text-orange-300',
     label: 'Bronze',
   },
 };
 
-function PlayerPhoto({ entry }) {
+// Vivid accents cycled through ranks 4+ (badges + prices), matching the PDF.
+const rankColors = ['#7c3aed', '#0284c7', '#059669', '#db2777', '#ea580c', '#2563eb', '#0d9488'];
+const accentFor = (entry) =>
+  medalStyles[entry.rank]
+    ? null
+    : rankColors[(entry.rank - 4) % rankColors.length];
+
+function PlayerPhoto({ entry, hero = false }) {
   const [failed, setFailed] = useState(false);
   const photoUrl = entry.photoUrl ? convertGoogleDriveUrl(entry.photoUrl) : null;
 
@@ -55,7 +74,10 @@ function PlayerPhoto({ entry }) {
     return (
       <div
         aria-hidden="true"
-        className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-white/20 text-base font-bold text-white shadow-lg sm:h-16 sm:w-16"
+        className={cn(
+          'flex shrink-0 items-center justify-center rounded-xl border-2 border-white/40 font-bold text-white shadow-lg',
+          hero ? 'h-16 w-16 text-lg sm:h-20 sm:w-20' : 'h-14 w-14 text-base sm:h-16 sm:w-16'
+        )}
         style={{ backgroundColor: entry.teamColor || '#e11d2e' }}
       >
         {initialsOf(entry.name)}
@@ -67,7 +89,10 @@ function PlayerPhoto({ entry }) {
     <img
       src={photoUrl}
       alt={`${entry.name} photo`}
-      className="h-14 w-14 shrink-0 rounded-xl border border-white/25 bg-white/10 object-cover shadow-lg sm:h-16 sm:w-16"
+      className={cn(
+        'shrink-0 rounded-xl border-2 border-white/40 bg-white/10 object-cover shadow-lg',
+        hero ? 'h-16 w-16 sm:h-20 sm:w-20' : 'h-14 w-14 sm:h-16 sm:w-16'
+      )}
       onError={() => setFailed(true)}
     />
   );
@@ -140,15 +165,22 @@ export default function HighestSoldPlayers({
   };
 
   return (
-    <Card id="highest-sold-players" className="glass mb-8 scroll-mt-24 border-white/20">
+    <Card
+      id="highest-sold-players"
+      className="glass mb-8 scroll-mt-24 overflow-hidden border-fuchsia-300/30 shadow-[0_24px_70px_-24px_rgba(168,24,110,0.55)]"
+      style={{
+        background:
+          'linear-gradient(135deg, rgba(17,24,82,0.92), rgba(76,29,149,0.88) 38%, rgba(168,24,110,0.82) 72%, rgba(225,29,46,0.80))',
+      }}
+    >
       <CardHeader className="gap-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <CardTitle className="flex items-center gap-2 text-white">
-              <Crown className="h-5 w-5 text-amber-300" aria-hidden="true" />
+            <CardTitle className="flex items-center gap-2 text-xl font-extrabold tracking-tight text-white">
+              <Crown className="h-6 w-6 text-amber-300 drop-shadow" aria-hidden="true" />
               Highest Sold Players
             </CardTitle>
-            <p className="mt-1 text-sm text-white/60">
+            <p className="mt-1 text-sm font-medium text-amber-100/85">
               Ranked by final sold price
               {totalSold > 0 && ` · Showing ${entries.length} of ${totalSold} sold`}
             </p>
@@ -171,7 +203,7 @@ export default function HighestSoldPlayers({
                   className={cn(
                     'h-8 px-3 text-white/70 hover:bg-white/10 hover:text-white',
                     limit === option.value &&
-                      'bg-red-600 text-white shadow hover:bg-red-600 hover:text-white'
+                      'bg-gradient-to-r from-fuchsia-600 via-rose-600 to-orange-500 text-white shadow-lg hover:text-white'
                   )}
                 >
                   {option.label}
@@ -182,7 +214,7 @@ export default function HighestSoldPlayers({
               type="button"
               onClick={handleExport}
               disabled={!entries.length || exporting}
-              className="bg-white text-slate-950 hover:bg-white/90"
+              className="bg-gradient-to-r from-amber-300 to-orange-400 font-bold text-amber-950 shadow-lg hover:from-amber-200 hover:to-orange-300"
             >
               <Download className="mr-2 h-4 w-4" aria-hidden="true" />
               {exporting ? 'Preparing PDF…' : 'Export PDF'}
@@ -204,22 +236,32 @@ export default function HighestSoldPlayers({
           <ol className="space-y-2.5" aria-label="Highest sold players ranking">
             {entries.map((entry) => {
               const medal = medalStyles[entry.rank];
+              const accent = accentFor(entry);
               const meta = [entry.categoryName, entry.role].filter(Boolean).join(' · ');
               return (
                 <li
                   key={entry.id || `${entry.position}-${entry.name}`}
                   className={cn(
-                    'grid grid-cols-[2.75rem_3.5rem_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-white/10 bg-white/[0.06] p-3 transition hover:bg-white/[0.09] sm:grid-cols-[3.25rem_4rem_minmax(0,1fr)_auto] sm:gap-4 md:grid-cols-[3.25rem_4rem_minmax(0,1fr)_minmax(11rem,0.75fr)_auto]',
+                    'grid grid-cols-[2.75rem_3.5rem_minmax(0,1fr)_auto] items-center gap-3 rounded-2xl border border-white/15 bg-white/[0.08] p-3 shadow-lg backdrop-blur transition hover:bg-white/[0.13] sm:grid-cols-[3.25rem_4rem_minmax(0,1fr)_auto] sm:gap-4 md:grid-cols-[3.25rem_4rem_minmax(0,1fr)_minmax(11rem,0.75fr)_auto]',
+                    medal && 'p-3.5 sm:p-4',
                     medal?.row
                   )}
+                  style={{
+                    borderLeft: `5px solid ${entry.teamColor || accent || '#e11d2e'}`,
+                    ...(medal ? { background: medal.rowBackground } : {}),
+                  }}
                 >
                   <div className="flex flex-col items-center gap-1">
                     <span
                       aria-label={`Rank ${entry.rank}${medal ? `, ${medal.label}` : ''}`}
                       className={cn(
-                        'flex h-10 w-10 items-center justify-center rounded-full text-base font-extrabold shadow-lg',
-                        medal?.rank || 'bg-white/10 text-white/75'
+                        'flex items-center justify-center rounded-full font-extrabold shadow-lg ring-2 ring-white/50',
+                        medal ? 'h-12 w-12 text-lg' : 'h-10 w-10 text-base text-white',
+                        medal?.rank
                       )}
+                      style={{
+                        background: medal ? medal.rankBackground : accent,
+                      }}
                     >
                       {entry.rank}
                     </span>
@@ -234,23 +276,30 @@ export default function HighestSoldPlayers({
                   <PlayerPhoto
                     key={`${entry.id || entry.name}-${entry.photoUrl || 'initials'}`}
                     entry={entry}
+                    hero={Boolean(medal)}
                   />
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate text-base font-bold text-white sm:text-lg">
+                      <h3
+                        className={cn(
+                          'truncate font-extrabold text-white',
+                          medal ? 'text-lg sm:text-xl' : 'text-base sm:text-lg'
+                        )}
+                      >
                         {entry.name}
                       </h3>
                       {entry.categoryName && (
                         <Badge
                           variant="secondary"
-                          className="border border-white/15 bg-white/10 text-[11px] text-white/80"
+                          className="border border-white/30 text-[11px] font-bold text-white"
+                          style={{ backgroundColor: accent || 'rgba(217,164,32,0.85)' }}
                         >
                           {entry.categoryName}
                         </Badge>
                       )}
                     </div>
-                    {meta && <p className="mt-0.5 truncate text-sm text-white/55">{meta}</p>}
+                    {meta && <p className="mt-0.5 truncate text-sm font-medium text-white/70">{meta}</p>}
                     <TeamName entry={entry} className="mt-1.5 flex md:hidden" />
                   </div>
 
@@ -262,9 +311,11 @@ export default function HighestSoldPlayers({
                     </p>
                     <p
                       className={cn(
-                        'whitespace-nowrap text-lg font-extrabold sm:text-xl',
-                        entry.rank === 1 ? 'text-amber-300' : 'text-white'
+                        'whitespace-nowrap font-extrabold drop-shadow',
+                        medal ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-xl',
+                        medal?.price || 'text-white'
                       )}
+                      style={accent ? { color: '#fff', textShadow: `0 2px 14px ${accent}` } : undefined}
                     >
                       {formatMoney(entry.finalPrice)}
                     </p>
