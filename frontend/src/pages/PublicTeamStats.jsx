@@ -14,10 +14,12 @@ import {
   RefreshCw,
   Share2,
   Eye,
-  Download
+  Download,
+  Image as ImageIcon,
+  FileImage
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { generateTeamRosterPDF } from '@/utils/pdfGenerator';
+import { generateTeamRosterPDF, generateTeamPosterPDF, generateTeamPosterPNG } from '@/utils/pdfGenerator';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -453,6 +455,30 @@ const PublicTeamStats = () => {
                     >
                       <Download className="w-4 h-4" />
                       <span className="text-sm">Download PDF</span>
+                    </button>
+                    <button
+                      onClick={async () => {
+                        console.log('Generating team poster image...');
+                        await generateTeamPosterPNG(team, players, categories, event);
+                      }}
+                      disabled={players.length === 0}
+                      className="flex items-center space-x-1 px-3 py-1 bg-purple-100 text-purple-600 rounded-lg hover:bg-purple-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      title="Shareable team poster image — photos and names only, no bid amounts"
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                      <span className="text-sm">Poster PNG</span>
+                    </button>
+                    <button
+                      onClick={async () => {
+                        console.log('Generating team poster PDF...');
+                        await generateTeamPosterPDF(team, players, categories, event);
+                      }}
+                      disabled={players.length === 0}
+                      className="flex items-center space-x-1 px-3 py-1 bg-purple-100 text-purple-600 rounded-lg hover:bg-purple-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      title="Shareable team poster PDF — photos and names only, no bid amounts"
+                    >
+                      <FileImage className="w-4 h-4" />
+                      <span className="text-sm">Poster PDF</span>
                     </button>
                     <button
                       onClick={fetchTeamData}

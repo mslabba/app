@@ -1,6 +1,11 @@
 import jsPDF from 'jspdf';
 import { buildTeamRosterDoc } from './teamRosterPdf';
 import { buildHighestSoldPlayersDoc } from './highestSoldPlayersPdf';
+import {
+  buildTeamPosterDoc,
+  buildTeamPosterModel,
+  drawTeamPosterCanvas,
+} from './teamPoster';
 import { rankHighestSoldPlayers } from '../lib/highestSoldPlayers';
 import { convertGoogleDriveUrl } from './imageUtils';
 
@@ -36,10 +41,12 @@ const loadImage = (url) => {
 /**
  * Load an image as a PDF-ready asset. Logos keep transparency (PNG);
  * player photos are centre-cropped square (JPEG) so faces are not
- * stretched. Resolves null on any failure — the roster draws an
- * initials avatar instead.
+ * stretched. With `maxSize`, the image is downscaled to fit that
+ * longest side (poster photos are cover-cropped by the renderer, so
+ * they keep their natural aspect). Resolves null on any failure —
+ * the exports draw an initials avatar instead.
  */
-const loadImageAsset = (url, { square = false } = {}) => {
+const loadImageAsset = (url, { square = false, maxSize = null, format = null } = {}) => {
   return new Promise((resolve) => {
     if (!url) {
       resolve(null);
@@ -69,14 +76,20 @@ const loadImageAsset = (url, { square = false } = {}) => {
           );
           resolve({ data: canvas.toDataURL('image/jpeg', 0.85), format: 'JPEG', width: size, height: size });
         } else {
-          canvas.width = img.width;
-          canvas.height = img.height;
-          ctx.drawImage(img, 0, 0);
+          const scale = maxSize
+            ? Math.min(1, maxSize / Math.max(img.width, img.height))
+            : 1;
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const useJpeg = format === 'JPEG';
           resolve({
-            data: canvas.toDataURL('image/png'),
-            format: 'PNG',
-            width: img.width,
-            height: img.height,
+            data: useJpeg
+              ? canvas.toDataURL('image/jpeg', 0.87)
+              : canvas.toDataURL('image/png'),
+            format: useJpeg ? 'JPEG' : 'PNG',
+            width: canvas.width,
+            height: canvas.height,
           });
         }
       } catch (e) {
@@ -224,6 +237,134 @@ export const generateHighestSoldPlayersPDF = async (
   const limitName = limit === 'all' ? 'All' : `Top_${limit}`;
   const fileName = `${eventName}_${limitName}_Highest_Sold_Players_${new Date().toISOString().split('T')[0]}.pdf`;
   doc.save(fileName);
+};
+
+/**
+ * Load the assets both team-poster exports share: fonts, logos and
+ * player photos (natural aspect, capped size — the poster renderer
+ * cover-crops them into their cells).
+ */
+const loadTeamPosterAssets = async (team, players, event) => {
+  const [fonts, powerAuctionLogo, teamLogo, eventLogo] = await Promise.all([
+    loadRosterFonts(),
+    loadImageAsset('/images/powerauction-logo.png'),
+    loadImageAsset(convertGoogleDriveUrl(team.logo_url)),
+    loadImageAsset(convertGoogleDriveUrl(event?.logo_url)),
+  ]);
+  const playerPhotos = {};
+  await Promise.all(
+    (players || []).map(async (player) => {
+      if (player.photo_url) {
+        const photo = await loadImageAsset(convertGoogleDriveUrl(player.photo_url), {
+          maxSize: 480,
+          format: 'JPEG',
+        });
+        if (photo) playerPhotos[player.id] = photo;
+      }
+    })
+  );
+  return { fonts, powerAuctionLogo, teamLogo, eventLogo, playerPhotos };
+};
+
+/**
+ * Generate the shareable team poster PDF — photos and names only,
+ * no bid amounts. Design lives in teamPoster.js.
+ */
+export const generateTeamPosterPDF = async (team, players, categories, event) => {
+  const assets = await loadTeamPosterAssets(team, players, event);
+  const doc = buildTeamPosterDoc(team, players, categories, event, assets);
+  const fileName = `${team.name.replace(/[^a-z0-9]/gi, '_')}_Team_Poster_${new Date().toISOString().split('T')[0]}.pdf`;
+  doc.save(fileName);
+};
+
+/** Load an image element for canvas drawing; null on any failure. */
+const loadImageElement = (url) =>
+  new Promise((resolve) => {
+    if (!url) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'Anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+
+/**
+ * Register Plus Jakarta Sans (already bundled) for canvas drawing.
+ * Resolves the font family to use; falls back to a system sans.
+ */
+let posterFontPromise = null;
+const loadPosterFontFamily = () => {
+  if (!posterFontPromise) {
+    posterFontPromise = (async () => {
+      const [regular, semibold, bold] = await Promise.all([
+        import('../marketing/landing/fonts/43adbc7c773ef89f.ttf'),
+        import('../marketing/landing/fonts/0ee86126fb55b4c6.ttf'),
+        import('../marketing/landing/fonts/cbf4f5937e04d9a0.ttf'),
+      ]);
+      const faces = [
+        new FontFace('PlusJakartaSansPoster', `url(${regular.default})`, { weight: '400' }),
+        new FontFace('PlusJakartaSansPoster', `url(${semibold.default})`, { weight: '600' }),
+        new FontFace('PlusJakartaSansPoster', `url(${bold.default})`, { weight: '700' }),
+      ];
+      await Promise.all(faces.map((face) => face.load()));
+      faces.forEach((face) => document.fonts.add(face));
+      return 'PlusJakartaSansPoster';
+    })().catch(() => 'sans-serif');
+  }
+  return posterFontPromise;
+};
+
+/**
+ * Generate the shareable team poster as a PNG image (1600x2000,
+ * 4:5 portrait) for WhatsApp sharing among the team. Same design
+ * and model as the poster PDF; drawn on canvas in teamPoster.js.
+ */
+export const generateTeamPosterPNG = async (team, players, categories, event) => {
+  const [fontFamily, powerAuctionLogo, teamLogo, eventLogo] = await Promise.all([
+    loadPosterFontFamily(),
+    loadImageElement('/images/powerauction-logo.png'),
+    loadImageElement(convertGoogleDriveUrl(team.logo_url)),
+    loadImageElement(convertGoogleDriveUrl(event?.logo_url)),
+  ]);
+  const playerPhotos = {};
+  await Promise.all(
+    (players || []).map(async (player) => {
+      if (player.photo_url) {
+        const photo = await loadImageElement(convertGoogleDriveUrl(player.photo_url));
+        if (photo) playerPhotos[player.id] = photo;
+      }
+    })
+  );
+
+  const model = buildTeamPosterModel(team, players, categories, event);
+  const canvas = document.createElement('canvas');
+  canvas.width = 1600;
+  canvas.height = 2000;
+  drawTeamPosterCanvas(canvas, model, {
+    fontFamily,
+    powerAuctionLogo,
+    teamLogo,
+    eventLogo,
+    playerPhotos,
+  });
+
+  const fileName = `${team.name.replace(/[^a-z0-9]/gi, '_')}_Team_Poster_${new Date().toISOString().split('T')[0]}.png`;
+  await new Promise((resolve) => {
+    canvas.toBlob((blob) => {
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+      resolve();
+    }, 'image/png');
+  });
 };
 
 /**

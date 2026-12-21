@@ -9,13 +9,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Plus, Users, DollarSign, Edit, Eye, RefreshCw, Share2, Copy, ExternalLink, Download } from 'lucide-react';
+import { Plus, Users, DollarSign, Edit, Eye, RefreshCw, Share2, Copy, ExternalLink, Download, Image as ImageIcon, FileImage } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 import ImageUpload from '@/components/ImageUpload';
 import TeamPurseRows from '@/components/TeamPurseRows';
 import { buildSafeBidMap } from '@/lib/teamSafeBid';
-import { generateTeamRosterPDF } from '@/utils/pdfGenerator';
+import { generateTeamRosterPDF, generateTeamPosterPDF, generateTeamPosterPNG } from '@/utils/pdfGenerator';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -412,6 +412,34 @@ const TeamManagement = () => {
                   >
                     <Download className="w-4 h-4" />
                     Download PDF
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      toast.info('Generating team poster image...');
+                      await generateTeamPosterPNG(selectedTeam, teamPlayers, categories, event);
+                    }}
+                    disabled={loadingPlayers || teamPlayers.length === 0}
+                    className="flex items-center gap-2"
+                    title="Shareable team poster image — photos and names only, no bid amounts"
+                  >
+                    <ImageIcon className="w-4 h-4" />
+                    Poster PNG
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      toast.info('Generating team poster PDF...');
+                      await generateTeamPosterPDF(selectedTeam, teamPlayers, categories, event);
+                    }}
+                    disabled={loadingPlayers || teamPlayers.length === 0}
+                    className="flex items-center gap-2"
+                    title="Shareable team poster PDF — photos and names only, no bid amounts"
+                  >
+                    <FileImage className="w-4 h-4" />
+                    Poster PDF
                   </Button>
                   <Button
                     size="sm"
