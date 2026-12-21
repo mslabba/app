@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Users, Unlock, Trophy, DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
 import { reauctionPlayer, reauctionPlayers } from '@/lib/reauction';
+import HighestSoldPlayers from '@/components/HighestSoldPlayers';
 import { useAuth } from '@/lib/AuthContext';
 import { toast } from 'sonner';
 
@@ -19,6 +20,7 @@ const SoldPlayersManagement = () => {
   const [soldPlayers, setSoldPlayers] = useState([]);
   const [teams, setTeams] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [event, setEvent] = useState(null);
   const [loading, setLoading] = useState(true);
   const [unsoldPlayers, setUnsoldPlayers] = useState([]);
 
@@ -32,7 +34,8 @@ const SoldPlayersManagement = () => {
       await Promise.all([
         fetchSoldPlayers(),
         fetchTeams(),
-        fetchCategories()
+        fetchCategories(),
+        fetchEvent()
       ]);
     } catch (error) {
       console.error('Failed to fetch data:', error);
@@ -69,6 +72,17 @@ const SoldPlayersManagement = () => {
       setCategories(response.data);
     } catch (error) {
       console.error('Failed to fetch categories:', error);
+    }
+  };
+
+  const fetchEvent = async () => {
+    try {
+      const response = await axios.get(`${API}/auctions/${eventId}`);
+      setEvent(response.data);
+    } catch (error) {
+      // The ranking still works without event metadata; the PDF
+      // falls back to a generic event title.
+      console.error('Failed to fetch event:', error);
     }
   };
 
@@ -156,7 +170,7 @@ const SoldPlayersManagement = () => {
       <div className="container mx-auto px-4 py-8">
         <PageHeader
           title="Sold players"
-          description="Release players or review purse impact by team"
+          description="Highest sold players, squads and purse impact by team"
           actions={
             <Button onClick={fetchData} disabled={loading} className="bg-red-600 text-white hover:bg-red-700">
               <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
@@ -219,6 +233,13 @@ const SoldPlayersManagement = () => {
             </CardContent>
           </Card>
         </div>
+
+        <HighestSoldPlayers
+          players={soldPlayers}
+          teams={teams}
+          categories={categories}
+          event={event}
+        />
 
         {unsoldPlayers.length > 0 && (
           <Card className="glass border-white/20 mb-8">
